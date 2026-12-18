@@ -12,12 +12,11 @@
 // Shared with the win32 tests (same blackbox test package).
 async fn[T] with_tmpdir(prefix~ : StringView, f : async (String) -> T) -> T {
   let tmpdir = @async/fs.tmpdir(prefix~)
-  async fn remove_tmpdir() -> Unit nocancel {
+  defer @async.protect_from_cancel() <| () => {
     @async/fs.rmdir(tmpdir, recursive=true) catch {
       _ => ()
     }
   }
-  defer remove_tmpdir()
   f(tmpdir)
 }
 
