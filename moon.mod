@@ -1,6 +1,6 @@
 name = "moonbit-community/pty"
 
-version = "0.4.4"
+version = "0.5.0"
 
 import {
   "moonbitlang/async@0.22.4",
