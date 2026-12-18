@@ -2,6 +2,19 @@ import {
   "moonbitlang/core/env",
   "moonbitlang/async",
   "moonbitlang/async/io" @async/io,
+}
+
+#cfg(target="native")
+import {
+  "moonbitlang/core/encoding/utf8" @encoding/utf8,
+  "moonbitlang/async/raw_fd" @async/raw_fd,
+  "moonbitlang/async/process" @async/process,
+  "moonbitlang/async/os_error",
+  "moonbit-community/pty/internal/handle",
+}
+
+#cfg(target="wasm")
+import {
   "moonbit-community/pty/internal/sidecar",
 }
 
@@ -15,4 +28,13 @@ import {
   "moonbitlang/async/pipe" @async/pipe,
 } for "wbtest"
 
-supported_targets = "native+wasm"
+supported_targets = "-all+native+wasm"
+
+options(
+  "native-stub": [ "pty.c" ],
+  targets: {
+    "pty_unix.mbt": [ "native" ],
+    "pty_win32.mbt": [ "native" ],
+    "pty_wasm.mbt": [ "wasm" ],
+  },
+)

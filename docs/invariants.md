@@ -37,15 +37,20 @@ rationale. Nothing here is pending work; it is documented so it doesn't get
   SIGHUP-ignoring child test in `pty_unix_test.mbt` is the guard — it fails if
   the cleanup does not run.
 
-## The sidecar (decided 2026-11-10)
+## The wasm sidecar
 
-- Every target reaches the pty through the sidecar process
-  (`sidecar/sidecar.c`, MoonBit side in `internal/sidecar`), native
-  included. moon has no per-target imports, and the old native path needed
-  `moonbitlang/async/raw_fd`, which is native-only, so a package using it
-  could not declare wasm at all; moonrun's host imports are a fixed set with
-  no pty support. `moonbit-community/tty` made the same move. Do not bring
-  back a direct FFI path without first solving that import problem.
+- The `native` target drives the pty in-process through `pty.c` and
+  `internal/handle`; only the `wasm` target uses the sidecar process
+  (`sidecar/sidecar.c`, MoonBit side in `internal/sidecar`), selected via
+  `#cfg(target="native")` / `#cfg(target="wasm")` imports in `moon.pkg`
+  (same pattern as `moonbit-community/tty`). `Pty::resize` is `async` on both
+  targets so callers stay portable (`#warnings("-unused_async")` on native).
+- `internal/sidecar/sidecars.generated.mbt` stores deflate-compressed
+  executables cross-compiled with `zig cc` (`.zig-version`) and
+  `SOURCE_DATE_EPOCH=0`. Regenerate and commit it in any PR that touches
+  `sidecar/`; `.github/workflows/sidecars.yml` verifies byte-for-byte
+  reproducibility with read-only permissions (no deploy key / no pushes to
+  `main`).
 - Terminal output is the sidecar's raw stdout, not frames: reads are plain
   pipe reads with the pipe's own backpressure, and waiting for the exit
   never depends on someone reading output. Commands are framed on stdin,
@@ -114,9 +119,10 @@ rationale. Nothing here is pending work; it is documented so it doesn't get
 
 ## Windows ConPTY
 
-- The sidecar's `spawn_child` must set `STARTF_USESTDHANDLES` with null std
-  handles. Without it, `CreateProcessW` duplicates the parent's redirected
-  std handles into the child and its output bypasses the ConPTY.
+- `sidecar/sidecar.c` (`spawn_child`) and `pty.c` (`moonbit_pty_win32_spawn`)
+  must set `STARTF_USESTDHANDLES` with null std handles. Without it,
+  `CreateProcessW` duplicates the parent's redirected std handles into the
+  child and its output bypasses the ConPTY.
 - The ConPTY output pipe only reaches EOF after `ClosePseudoConsole`, so
   the sidecar's wait thread closes the HPCON as soon as the child exits
   (after sending EXIT, so the exit is reported even if the close blocks).

@@ -24,17 +24,19 @@ You can browse and install extra skills here:
 - Try to keep deprecated blocks in file called `deprecated.mbt` in each
   directory.
 
-- The library has no FFI: every target reaches the pty through the sidecar
-  process (`sidecar/sidecar.c`, driven by `internal/sidecar`), see
-  docs/internals.md. Platform differences in MoonBit are decided at run time
-  with `@async.platform`, so both the Unix and the Windows request builders
-  are type-checked on every host; keep it that way. Tests do the same
-  (`guard @async.platform is ... else { return }`): `#cfg(platform=...)`
-  cannot tell a wasm build which host it runs on. Keep `#cfg` for types
-  that differ per platform only (Windows' `Fd` is an opaque handle).
-  `sidecar.c` has a Unix and a Windows half: check the Windows half compiles
-  (`zig cc -target x86_64-windows-gnu` works on any host) when touching
-  shared parts.
+- The `native` target uses direct C FFI (`pty.c`, `internal/handle`,
+  `pty_unix.mbt`, `pty_win32.mbt`) gated by `#cfg(target="native")` in
+  `moon.pkg` and `#cfg(platform=...)` per OS. Inactive-platform code is NOT
+  type-checked, so when touching shared helpers, check the sibling
+  `pty_unix.mbt` / `pty_win32.mbt` files by hand.
+- The `wasm` target uses the sidecar process (`sidecar/sidecar.c`, driven by
+  `internal/sidecar` and `pty_wasm.mbt`), gated by `#cfg(target="wasm")` in
+  `moon.pkg`. Platform differences on `wasm` are decided at run time with
+  `@async.platform`, and tests do the same (`guard @async.platform is ...`).
+  `sidecar.c` has a Unix and a Windows half: regenerate the embedded table
+  with `moon run --target native scripts/ci_sidecars.mbtx` (using the Zig
+  version in `.zig-version`) whenever `sidecar/` changes, which compiles all
+  five targets and keeps `internal/sidecar/sidecars.generated.mbt` in sync.
 
 ## Tooling
 
@@ -53,13 +55,10 @@ You can browse and install extra skills here:
   format the code. Check the diffs of `.mbti` file to see if the changes are
   expected.
 
-- Tests need a sidecar until CI has filled the embedded table: build one and
-  run both targets,
-  `cc -O2 -o _build/pty-sidecar sidecar/sidecar.c && PTY_SIDECAR=$PWD/_build/pty-sidecar moon test --target native`
-  (and `--target wasm`).
-
-- Run `moon test` to check tests pass. MoonBit supports snapshot testing; when
-  changes affect outputs, run `moon test --update` to refresh snapshots.
+- Run `moon test --target native` and `moon test --target wasm` to test both
+  backends (wasm uses the embedded sidecar automatically; set `PTY_SIDECAR`
+  to test a custom build). MoonBit supports snapshot testing; when changes
+  affect outputs, run `moon test --update` to refresh snapshots.
 
 - Prefer `assert_eq` or `assert_true(pattern is Pattern(...))` for results that
   are stable or very unlikely to change. Use snapshot tests to record current
@@ -67,10 +66,12 @@ You can browse and install extra skills here:
   prefer assertion tests. You can use `moon coverage analyze > uncovered.log` to
   see which parts of your code are not covered by tests.
 
-## Release workflow
+## Sidecar regeneration
 
-- The `sidecars` workflow rebuilds the sidecar binaries whenever `sidecar/`
-  changes on `main` and commits `internal/sidecar/sidecars.generated.mbt`
-  back to `main` (needs the `SIDECARS_DEPLOY_KEY` secret). Release from a
-  commit after that one: the publish workflow refuses a package whose table
-  is missing a platform, which would only work with `PTY_SIDECAR`.
+- `internal/sidecar/sidecars.generated.mbt` holds deflate-compressed sidecar
+  executables cross-compiled with the Zig version pinned in `.zig-version`.
+  Whenever `sidecar/sidecar.c`, `scripts/ci_sidecars.mbtx`, `.zig-version`,
+  or `.moonbit-version` changes, regenerate and commit it in the same PR:
+  `moon run --target native scripts/ci_sidecars.mbtx`.
+- The `sidecars` CI workflow rebuilds the table on every PR touching those
+  inputs and checks byte-for-byte equality; nothing pushes back to `main`.

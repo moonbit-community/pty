@@ -1,10 +1,11 @@
 # pty sidecar
 
 `sidecar.c` is a small C program that holds one pseudo-terminal on behalf of
-a `moonbit-community/pty` program: it opens the terminal, starts the child on
-it, and relays everything over its own stdio pipes. The library starts one
-per pty with `@async/process`, which is what lets the same MoonBit code run
-on the native and the wasm targets. The MoonBit side is `internal/sidecar`.
+a `moonbit-community/pty` program running on the `wasm` target (`moonrun`): it
+opens the terminal, starts the child on it, and relays everything over its own
+stdio pipes. The library starts one per pty with `@async/process`; the MoonBit
+side is `internal/sidecar` (imported only under `#cfg(target="wasm")`, while
+`native` uses in-process FFI via `pty.c` directly).
 
 - Unix: `posix_openpt` + `fork`/`setsid`/`TIOCSCTTY`/`execve`, a
   single-threaded `select` loop, SIGCHLD through a self-pipe.
@@ -21,12 +22,19 @@ is killed; then the sidecar exits.
 1. The executable named by the `PTY_SIDECAR` environment variable: an
    override for tests, development and hosts where the next step is not
    possible.
-2. The executable embedded in `internal/sidecar/sidecars.generated.mbt` for
-   the running `<os>-<arch>` (`macos-arm64`, `linux-x86_64`, ...), written
-   once to the user's cache directory under a name derived from its content
-   and reused from there. The `sidecars` GitHub workflow rebuilds the
-   binaries whenever this directory changes on `main` and commits the
-   regenerated file back.
+2. The deflate-compressed executable embedded in
+   `internal/sidecar/sidecars.generated.mbt` for the running `<os>-<arch>`
+   (`macos-arm64`, `linux-x86_64`, ...), decompressed and written once to the
+   user's cache directory under a name derived from its content hash and
+   reused from there. Regenerate the embedded table with the Zig version
+   pinned in `.zig-version`:
+
+   ```sh
+   moon run --target native scripts/ci_sidecars.mbtx
+   ```
+
+   The `sidecars` GitHub workflow rebuilds the table on pull requests and
+   verifies that the committed file matches byte for byte.
 
 Build a standalone sidecar with any C compiler:
 

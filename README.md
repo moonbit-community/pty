@@ -4,12 +4,14 @@ Cross-platform PTY (pseudo-terminal) spawning for MoonBit, on the native and
 wasm targets, integrated with `moonbitlang/async` so reads and writes go
 through the async event loop instead of blocking the thread.
 
-Each pty is held by a small sidecar process that the library starts and talks
-to over pipes, which is what makes the wasm target (programs run with
-`moonrun`) work. The sidecar executable for Linux, macOS and Windows on
-x86_64/arm64 is embedded in the package and written once to the user's cache
-directory; set `PTY_SIDECAR` to the path of one built from
-`sidecar/sidecar.c` to use that instead:
+On the `native` target the library drives the OS pseudo-terminal directly
+in-process (Unix `/dev/ptmx` + `fork`/`execve`, Windows ConPTY). On the `wasm`
+target (`moonrun`), each pty is held by a small sidecar process that the
+library starts and talks to over pipes. The sidecar executable for Linux,
+macOS and Windows on x86_64/arm64 is embedded (deflate-compressed) in the
+wasm-only `internal/sidecar` package and cached once in the user's cache
+directory; set `PTY_SIDECAR` to the path of one built from `sidecar/sidecar.c`
+to override it:
 
 ```sh
 cc -O2 -o pty-sidecar sidecar/sidecar.c                 # Unix
@@ -69,8 +71,8 @@ semantics as `@async/process.spawn`) to let the group exit as soon as its own
 tasks are done, terminating the child instead of waiting for it.
 
 Because the pty stays open until its group exits, do not spawn many ptys into
-a single long-lived group: their sidecar processes and pipes accumulate. Give
-each pty a group of its own, or use `with_pty`.
+a single long-lived group: their file descriptors (and sidecar processes on
+wasm) accumulate. Give each pty a group of its own, or use `with_pty`.
 
 ## Drain the pty concurrently
 

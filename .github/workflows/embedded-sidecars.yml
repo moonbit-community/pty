@@ -1,0 +1,62 @@
+name: embedded sidecars
+
+# Runs the wasm pty tests against the embedded sidecar executable on
+# `linux-arm64`, the one architecture not covered by regular CI. Regular CI
+# already exercises the embedded `linux-x86_64`, `macos-arm64`, `macos-x86_64`
+# (under Rosetta), and `windows-x86_64` sidecars.
+
+on:
+  pull_request:
+    paths:
+      - .moonbit-version
+      - internal/sidecar/**
+      - sidecar/**
+      - .github/workflows/embedded-sidecars.yml
+      - .github/actions/install-moonbit/**
+  push:
+    branches:
+      - main
+    paths:
+      - internal/sidecar/**
+      - sidecar/**
+      - .github/workflows/embedded-sidecars.yml
+      - .github/actions/install-moonbit/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    name: linux-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        uses: ./.github/actions/install-moonbit
+
+      - name: Show MoonBit version
+        run: moon version --all
+
+      - name: Update package registry
+        run: moon update
+
+      - name: Check the runner platform
+        shell: bash
+        run: |
+          test "$(uname -s)" = Linux
+          case "$(uname -m)" in
+            aarch64|arm64) ;;
+            *) echo "unexpected arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+
+      - name: Run the wasm tests against the embedded sidecar
+        run: moon test --target wasm --deny-warn

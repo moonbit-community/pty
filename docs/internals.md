@@ -3,28 +3,35 @@
 How `@pty.spawn` works on each platform: the sidecar process, executable
 resolution, environment merging, and process startup.
 
-## Architecture: the sidecar
+## Architecture: native FFI and wasm sidecar
 
-The library itself never touches a terminal. Each pty is held by a small C
-program, the sidecar (`sidecar/sidecar.c`), which `spawn` starts with
-`@async/process.spawn_orphan` and talks to over its three stdio pipes:
+The library has two backends selected at compile time via `#cfg(target=...)`
+in `moon.pkg` and file-level `targets`:
 
-- stdin: framed commands (SPAWN, WRITE, RESIZE, HANGUP, KILL);
-- stdout: the terminal's output, raw;
-- stderr: framed events (SPAWNED, WROTE, RESIZED, EXIT, ...).
+- **`native`** (`pty.c`, `internal/handle`, `pty_unix.mbt`, `pty_win32.mbt`):
+  drives the OS pseudo-terminal directly in-process via C FFI and
+  `moonbitlang/async/raw_fd`. Native builds never import `internal/sidecar`
+  or embed any sidecar binaries.
+- **`wasm`** (`pty_wasm.mbt`, `internal/sidecar`, `sidecar/sidecar.c`):
+  each pty is held by a small C program, the sidecar (`sidecar/sidecar.c`),
+  which `spawn` starts with `@async/process.spawn_orphan` and talks to over
+  its three stdio pipes:
+  - stdin: framed commands (SPAWN, WRITE, RESIZE, HANGUP, KILL);
+  - stdout: the terminal's output, raw;
+  - stderr: framed events (SPAWNED, WROTE, RESIZED, EXIT, ...).
 
 The protocol is in `sidecar/README.md`. Because only `@async/process` and
-`@async/io` are involved, the same MoonBit code runs on the native and the
-wasm (moonrun) targets, and on every OS, with platform differences decided
-at run time (`@async.platform`) and confined to the request built for the
-sidecar and the two halves of `sidecar.c`.
+`@async/io` are involved, the wasm backend runs under `moonrun` on every OS,
+with platform differences decided at run time (`@async.platform`).
 
-The executable is the one named by `PTY_SIDECAR` when set (tests,
-development), else the one embedded for the running `<os>-<arch>` in
-`internal/sidecar/sidecars.generated.mbt`, written once per content hash to
-the user's cache directory (`~/Library/Caches`, `$XDG_CACHE_HOME` or
-`~/.cache`, `%LOCALAPPDATA%`) and reused. The `sidecars` workflow rebuilds
-the embedded binaries whenever `sidecar/` changes on `main`.
+The sidecar executable is the one named by `PTY_SIDECAR` when set (tests,
+development), else the deflate-compressed binary embedded for the running
+`<os>-<arch>` in `internal/sidecar/sidecars.generated.mbt`, decompressed and
+written once per content hash to the user's cache directory
+(`~/Library/Caches`, `$XDG_CACHE_HOME` or `~/.cache`, `%LOCALAPPDATA%`) and
+reused. The table is cross-compiled reproducibly with `zig cc` (see
+`.zig-version`) via `scripts/ci_sidecars.mbtx`, and checked byte-for-byte on
+pull requests by `.github/workflows/sidecars.yml`.
 
 The sidecar lives as long as its command pipe: when the parent closes it
 (the task group exited) or dies, a still-running child is hung up, given the

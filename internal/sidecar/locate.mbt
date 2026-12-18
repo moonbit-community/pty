@@ -47,13 +47,17 @@ async fn locate() -> (String, String?) {
   if @env.get_env_var(SIDECAR_ENV) is Some(path) && path != "" {
     return (path, None)
   }
+  if cached.val is Some(path) {
+    return (path, None)
+  }
   let key = platform_key()
-  guard embedded_sidecars.get(key) is Some(executable) else {
+  guard embedded_sidecars.get(key) is Some(compressed) else {
     raise @os_error.OSError(
       enotsup(),
       context="@pty.spawn: no pty sidecar embedded for \{key}; set \{SIDECAR_ENV} to a sidecar built from sidecar/sidecar.c",
     )
   }
+  let executable = @flate.inflate_exact(compressed[:])
   if cached_path(executable) is Some(path) {
     return (path, None)
   }
