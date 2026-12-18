@@ -37,28 +37,35 @@ pub extend Pty with @async/io.Reader::{
 pub extend Pty with @async/io.Reader::{_direct_read, _get_internal_buffer}
 
 ///|
-// Wait for `pid` while `background` runs alongside (close the terminal, grace
-// period, hard kill, ...). The waiter is a spawned task on purpose, never the
-// main task of the group: if the runtime cancels the waiter directly
-// (`EventLoop::cleanup` after a fatal error in the host event loop), the
-// group fails with `@async.WaitedTaskAlreadyCancelled` instead of reaching
-// `with_task_group`'s `result.unwrap()` on a `Done` group with no result,
-// which aborts the whole process (moonbitlang/async task_group.mbt:270 as of
-// 0.22.4). See docs/invariants.md; pty_wbtest.mbt guards it.
-// The waiter is spawned first so that it registers for the child before
-// `background` starts tearing the terminal down.
+/// Grace period between hanging up a cancelled child's terminal and killing
+/// it; matches the ~5 s Windows itself grants on CTRL_CLOSE_EVENT. The wasm
+/// sidecar applies the same period when its parent goes away
+/// (`GRACE_MS` in sidecar/sidecar.c).
+const GRACE_PERIOD_MS : Int32 = 5000
+
+///|
+// Run `waiter` (which waits for the child's exit) while `background` runs
+// alongside (close the terminal, grace period, hard kill, ...). The waiter is
+// a spawned task on purpose, never the main task of the group: if the runtime
+// cancels the waiter directly (`EventLoop::cleanup` after a fatal error in the
+// host event loop), the group fails with `@async.WaitedTaskAlreadyCancelled`
+// instead of reaching `with_task_group`'s `result.unwrap()` on a `Done` group
+// with no result, which aborts the whole process (moonbitlang/async
+// task_group.mbt:270 as of 0.22.4). See docs/invariants.md; pty_wbtest.mbt
+// guards it. The waiter is spawned first so that it is already waiting
+// before `background` starts tearing the terminal down.
 //
 // `on_waiter` is a test hook (pty_wbtest.mbt): it hands out the waiter task
 // so a test can cancel it the way the runtime would. Only that whitebox test
 // supplies it, so silence unused_optional_argument.
 #warnings("-unused_optional_argument")
-async fn wait_pid_with(
-  pid : Int32,
+async fn wait_with(
+  waiter : async () -> Int32,
   background : async () -> Unit,
   on_waiter? : (@async.Task[Int32]) -> Unit,
 ) -> Int32 {
   @async.with_task_group() <| g => {
-    let waiter = g.spawn(() => @async/process.wait_pid(pid))
+    let waiter = g.spawn(waiter)
     if on_waiter is Some(hook) {
       hook(waiter)
     }
@@ -117,4 +124,68 @@ pub async fn[T] with_pty(
       ),
     )
   }
+}
+
+///|
+fn unix_path_candidates(
+  file~ : StringView,
+  path~ : StringView,
+) -> Array[String] {
+  if file.contains_char('/') {
+    return [file.to_owned()]
+  }
+  let view = path[:]
+  let candidates = []
+  for p = view, dirp = view {
+    match p {
+      ([] as rest) | [':', .. rest] => {
+        // Empty entries are skipped, not read as the current directory (the
+        // traditional execvp reading): a bare name never resolves against
+        // `cwd` unless PATH names it explicitly. See docs/internals.md.
+        let dir = path[dirp.start_offset():p.start_offset()]
+        if !dir.is_empty() {
+          candidates.push("\{dir}/\{file}")
+        }
+        if rest is [] {
+          break candidates
+        } else {
+          continue rest, rest
+        }
+      }
+      [_, .. rest] => continue rest, dirp
+    }
+  } where {
+    proof_invariant: dirp.start_offset() <= p.start_offset(),
+    proof_invariant: p.length() <= view.length(),
+    proof_reasoning: (
+      #| p advances one code unit per iteration, or is reset to
+      #| rest after emitting a segment; dirp stays put or moves forward to rest,
+      #| so both stay inside view and p strictly shrinks on every path
+    ),
+  }
+}
+
+///|
+test "unix_path_candidates" {
+  // Plain string manipulation: checked on every host.
+  assert_eq(unix_path_candidates(file="sh", path="/usr/bin:/bin"), [
+    "/usr/bin/sh", "/bin/sh",
+  ])
+  assert_eq(unix_path_candidates(file="/usr/bin/sh", path="/bin:/usr/bin"), [
+    "/usr/bin/sh",
+  ])
+  assert_eq(unix_path_candidates(file="./relative", path="/bin"), ["./relative"])
+  assert_eq(unix_path_candidates(file="nosuchprog", path="/usr/bin:/bin"), [
+    "/usr/bin/nosuchprog", "/bin/nosuchprog",
+  ])
+  // Empty entries — leading, trailing, doubled, or the whole PATH — yield no
+  // candidate; "." is an ordinary entry and is kept.
+  assert_eq(unix_path_candidates(file="sh", path=""), [])
+  assert_eq(unix_path_candidates(file="sh", path=":"), [])
+  assert_eq(unix_path_candidates(file="sh", path=":/bin"), ["/bin/sh"])
+  assert_eq(unix_path_candidates(file="sh", path="/bin:"), ["/bin/sh"])
+  assert_eq(unix_path_candidates(file="sh", path="/usr/bin::/bin"), [
+    "/usr/bin/sh", "/bin/sh",
+  ])
+  assert_eq(unix_path_candidates(file="sh", path=".:/bin"), ["./sh", "/bin/sh"])
 }

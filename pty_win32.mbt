@@ -4,6 +4,27 @@ let invalid_handle : @handle.Handle = @handle.Handle::invalid()
 
 ///|
 #cfg(platform="windows")
+#borrow(path)
+extern "c" fn win32_get_full_path_name(path : String) -> String = "moonbit_pty_win32_get_full_path_name"
+
+///|
+#cfg(platform="windows")
+fn get_full_path_name(path : String) -> String raise @os_error.OSError {
+  let full_path_name = win32_get_full_path_name(path)
+  if full_path_name.is_empty() {
+    raise @os_error.OSError(@os_error.get_errno(), context="@pty.spawn")
+  } else {
+    full_path_name
+  }
+}
+
+///|
+#cfg(platform="windows")
+#borrow(path)
+extern "c" fn win32_file_exists(path : String) -> Bool = "moonbit_pty_win32_file_exists"
+
+///|
+#cfg(platform="windows")
 #borrow(pty)
 extern "c" fn pty_win32_open(
   pty : FixedArray[@handle.Handle],
@@ -133,10 +154,11 @@ pub async fn[X] spawn(
   }
   let app = {
     let path = if env_map.get("PATH") is Some((_, path)) { path } else { "" }
-    let candidates = get_path_candidates(file~, path~, cwd~)
+    let candidates = windows_path_candidates(file~, path~, cwd~)
     for candidate in candidates {
-      if win32_file_exists(candidate) {
-        break candidate
+      let full = win32_get_full_path_name(candidate)
+      if !full.is_empty() && win32_file_exists(full) {
+        break full
       }
     } nobreak {
       raise @os_error.OSError(ERROR_FILE_NOT_FOUND, context="@pty.spawn")
@@ -199,7 +221,7 @@ pub async fn[X] spawn(
       // observes cancellation (async 0.22), so this match is the only thing
       // that makes the cleanup run at all.
       @async.protect_from_cancel() <| () => {
-        wait_pid_with(pid) <| () => {
+        wait_with(() => @async/process.wait_pid(pid)) <| () => {
           // Our end of the output pipe goes first. Before Windows 11 24H2
           // `ClosePseudoConsole` waits for the pseudoconsole to exit, and
           // the pseudoconsole blocks on a full output pipe that nobody
@@ -208,10 +230,7 @@ pub async fn[X] spawn(
           // closes the pipe again; `RawFdStream::close` is idempotent.
           output_reader.close()
           close_pseudo_console()
-          // Grace period before the hard kill; matches the ~5s the OS
-          // itself grants on CTRL_CLOSE_EVENT. Keep in sync with the
-          // unix side (pty_unix.mbt), which is not type-checked here.
-          @async.sleep(5000)
+          @async.sleep(GRACE_PERIOD_MS)
           if !job.is_invalid() {
             job.terminate(1) |> ignore()
           } else {
@@ -278,12 +297,11 @@ extern "c" fn PseudoConsole::resize(
 /// Raises `@os_error.OSError` if the resize fails, including when the pty
 /// has already been closed (for example after the owning task group has
 /// exited).
+// `async` to match the wasm sidecar backend's signature so callers stay
+// portable across targets.
 #cfg(platform="windows")
-pub fn Pty::resize(
-  self : Pty,
-  rows~ : Int32,
-  cols~ : Int32,
-) -> Unit raise @os_error.OSError {
+#warnings("-unused_async")
+pub async fn Pty::resize(self : Pty, rows~ : Int32, cols~ : Int32) -> Unit {
   guard self.hpc.val is Some(hpc) else {
     raise @os_error.OSError(9, context="@pty.Pty::resize")
   }

@@ -116,10 +116,13 @@ pub async fn[X] spawn(
   for k, v in extra_env {
     env[k] = v
   }
-  let path = get_path_candidates(
+  let path_strings = unix_path_candidates(
     file~,
     path=env.get_or_default("PATH", "/usr/bin:/bin"),
   )
+  let path = FixedArray::makei(path_strings.length(), i => {
+    @encoding/utf8.encode(path_strings[i])
+  })
   // `argv[0]` is `file` verbatim, not the candidate `execve` picked. This is
   // what `execvp` (hence moonbitlang/async's `posix_spawnp`) does, and programs
   // that dispatch on `argv[0]` — busybox-style multi-call binaries, shells
@@ -178,7 +181,9 @@ pub async fn[X] spawn(
           // The child was just SIGKILLed; no background work, the timeout is
           // only a safety net against a reap that never completes.
           ignore(
-            @async.with_timeout_opt(1000, () => wait_pid_with(pid, () => ())),
+            @async.with_timeout_opt(1000, () => {
+              wait_with(() => @async/process.wait_pid(pid), () => ())
+            }),
           )
         }
       }
@@ -215,11 +220,9 @@ pub async fn[X] spawn(
       // observes cancellation (async 0.22), so this match is the only thing
       // that makes the cleanup run at all.
       @async.protect_from_cancel() <| () => {
-        wait_pid_with(pid) <| () => {
+        wait_with(() => @async/process.wait_pid(pid)) <| () => {
           close_primary()
-          // Grace period before the hard kill; keep in sync with the
-          // win32 side (pty_win32.mbt), which is not type-checked here.
-          @async.sleep(5000)
+          @async.sleep(GRACE_PERIOD_MS)
           pty_unix_kill_group(pid) |> ignore()
         }
       }
@@ -304,81 +307,15 @@ const EBADF : Int32 = 9
 /// Raises `@os_error.OSError` if the resize fails, including when the pty
 /// has already been closed (for example after the owning task group has
 /// exited).
+// `async` to match the wasm sidecar backend's signature so callers stay
+// portable across targets.
 #cfg(not(platform="windows"))
-pub fn Pty::resize(
-  self : Pty,
-  rows~ : Int32,
-  cols~ : Int32,
-) -> Unit raise @os_error.OSError {
+#warnings("-unused_async")
+pub async fn Pty::resize(self : Pty, rows~ : Int32, cols~ : Int32) -> Unit {
   if self.closed.val {
-    raise OSError(EBADF, context="@pty.Pty::resize")
+    raise @os_error.OSError(EBADF, context="@pty.Pty::resize")
   }
   if pty_resize(@handle.borrow_raw_fd_stream(self.primary), rows~, cols~) != 0 {
-    raise OSError(@os_error.get_errno(), context="@pty.Pty::resize")
+    raise @os_error.OSError(@os_error.get_errno(), context="@pty.Pty::resize")
   }
-}
-
-///|
-#cfg(not(platform="windows"))
-fn get_path_candidates(
-  file~ : StringView,
-  path~ : StringView,
-) -> FixedArray[Bytes] {
-  if file.contains_char('/') {
-    return [@encoding/utf8.encode(file)]
-  }
-  let view = path[:]
-  let candidates = []
-  for p = view, dirp = view {
-    match p {
-      ([] as rest) | [':', .. rest] => {
-        // Empty entries are skipped, not read as the current directory (the
-        // traditional execvp reading): a bare name never resolves against
-        // `cwd` unless PATH names it explicitly. See docs/internals.md.
-        let dir = path[dirp.start_offset():p.start_offset()]
-        if !dir.is_empty() {
-          candidates.push(@encoding/utf8.encode("\{dir}/\{file}"))
-        }
-        if rest is [] {
-          break FixedArray::from_array(candidates)
-        } else {
-          continue rest, rest
-        }
-      }
-      [_, .. rest] => continue rest, dirp
-    }
-  } where {
-    proof_invariant: dirp.start_offset() <= p.start_offset(),
-    proof_invariant: p.length() <= view.length(),
-    proof_reasoning: (
-      #| p advances one code unit per iteration, or is reset to
-      #| rest after emitting a segment; dirp stays put or moves forward to rest,
-      #| so both stay inside view and p strictly shrinks on every path
-    ),
-  }
-}
-
-///|
-#cfg(not(platform="windows"))
-test "get_path_candidates" {
-  assert_eq(get_path_candidates(file="sh", path="/usr/bin:/bin"), [
-    b"/usr/bin/sh", b"/bin/sh",
-  ])
-  assert_eq(get_path_candidates(file="/usr/bin/sh", path="/bin:/usr/bin"), [
-    b"/usr/bin/sh",
-  ])
-  assert_eq(get_path_candidates(file="./relative", path="/bin"), [b"./relative"])
-  assert_eq(get_path_candidates(file="nosuchprog", path="/usr/bin:/bin"), [
-    b"/usr/bin/nosuchprog", b"/bin/nosuchprog",
-  ])
-  // Empty entries — leading, trailing, doubled, or the whole PATH — yield no
-  // candidate; "." is an ordinary entry and is kept.
-  assert_eq(get_path_candidates(file="sh", path=""), [])
-  assert_eq(get_path_candidates(file="sh", path=":"), [])
-  assert_eq(get_path_candidates(file="sh", path=":/bin"), [b"/bin/sh"])
-  assert_eq(get_path_candidates(file="sh", path="/bin:"), [b"/bin/sh"])
-  assert_eq(get_path_candidates(file="sh", path="/usr/bin::/bin"), [
-    b"/usr/bin/sh", b"/bin/sh",
-  ])
-  assert_eq(get_path_candidates(file="sh", path=".:/bin"), [b"./sh", b"/bin/sh"])
 }
