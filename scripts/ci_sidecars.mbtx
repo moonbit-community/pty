@@ -44,15 +44,15 @@ priv struct Target {
 let targets : Array[Target] = [
   {
     key: "linux-arm64",
-    zig_target: "aarch64-linux-musl",
+    zig_target: "aarch64-linux-gnu.2.17",
     exe_suffix: "",
-    extra_flags: ["-static"],
+    extra_flags: [],
   },
   {
     key: "linux-x86_64",
-    zig_target: "x86_64-linux-musl",
+    zig_target: "x86_64-linux-gnu.2.17",
     exe_suffix: "",
-    extra_flags: ["-static"],
+    extra_flags: [],
   },
   {
     key: "macos-arm64",
