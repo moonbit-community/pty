@@ -260,8 +260,48 @@ pub async fn Sidecar::write_once(
   let n = if len < room { len } else { room }
   let n = if n < MAX_WRITE { n } else { MAX_WRITE }
   self.in_flight += n
-  self.send(encode_frame(CMD_WRITE, buf[offset:offset + n]))
+  // If cancelled while waiting for `send_lock` or if sending fails, return
+  // the reserved window so other writers are not permanently starved.
+  {
+    errdefer {
+      self.in_flight -= n
+      self.cond.broadcast()
+    }
+    self.send(encode_frame(CMD_WRITE, buf[offset:offset + n]))
+  }
   n
+}
+
+///|
+/// Claim a resize sequence number and send the RESIZE frame under `send_lock`,
+/// so concurrent resizes are always numbered in the exact order they reach the
+/// sidecar.
+async fn Sidecar::send_resize(
+  self : Sidecar,
+  rows : Int32,
+  cols : Int32,
+) -> Int32 {
+  self.send_lock.acquire()
+  defer self.send_lock.release()
+  if self.closed {
+    raise @os_error.OSError(CLOSED_ERROR, context="@pty.Pty::resize")
+  }
+  guard !self.send_broken else {
+    raise SidecarError("the command pipe broke during an earlier send")
+  }
+  let frame = encode_resize(rows, cols)
+  let seq = self.resize_sent
+  self.resize_sent += 1
+  self.resize_waiting.insert(seq)
+  @async.protect_from_cancel(() => {
+    errdefer {
+      self.resize_waiting.remove(seq)
+      self.resize_results.remove(seq)
+      self.mark_send_broken()
+    }
+    self.commands.write(frame)
+  })
+  seq
 }
 
 ///|
@@ -274,18 +314,15 @@ pub async fn Sidecar::resize(
   if self.closed {
     raise @os_error.OSError(CLOSED_ERROR, context="@pty.Pty::resize")
   }
-  // Replies come back in command order, so each resize claims the next
-  // sequence number before its command can be sent. A resize that is
-  // cancelled while waiting stops being waited for, and its late reply is
-  // dropped instead of being taken by the next one.
-  let seq = self.resize_sent
-  self.resize_sent += 1
-  self.resize_waiting.add(seq)
+  // Replies come back in command order, so `send_resize` claims the sequence
+  // number while holding `send_lock`. A resize that is cancelled while waiting
+  // stops being waited for, and its late reply is dropped instead of being
+  // taken by the next one.
+  let seq = self.send_resize(rows, cols)
   defer {
     self.resize_waiting.remove(seq)
     self.resize_results.remove(seq)
   }
-  self.send(encode_resize(rows, cols))
   self.pump_until(() => self.resize_results.contains(seq))
   guard self.resize_results.get(seq) is Some(code) else {
     raise SidecarError("the sidecar exited before resizing the terminal")
@@ -339,10 +376,16 @@ pub async fn Sidecar::close(self : Sidecar) -> Unit nocancel {
   }
   self.reaped = true
   // Windows has no zombies to reap, and once the sidecar has exited its
-  // pid may already name another process.
+  // pid may already name another process. Bound the reap on Unix too: if
+  // `drain_events` timed out above, the sidecar may be hung and must not
+  // block `close` forever.
   if !(@async.platform is Windows) {
     @async.protect_from_cancel(() => {
-      let _ = @async/process.wait_pid(self.pid) catch { _ => 0 }
+      ignore(
+        @async.with_timeout_opt(REAP_TIMEOUT_MS, () => {
+          let _ = @async/process.wait_pid(self.pid) catch { _ => 0 }
+        }),
+      )
     })
   }
   if self.temp_dir is Some(dir) {
@@ -354,6 +397,11 @@ pub async fn Sidecar::close(self : Sidecar) -> Unit nocancel {
 /// How long `close` waits for the sidecar to exit. It exits at once when the
 /// child is gone, and after the grace period plus a kill otherwise.
 const CLOSE_TIMEOUT_MS : Int32 = 15000
+
+///|
+/// Bound on reaping the sidecar process after its event pipe has closed (or
+/// timed out).
+const REAP_TIMEOUT_MS : Int32 = 1000
 
 ///|
 /// Read and discard events until the sidecar closes its event pipe.

@@ -718,6 +718,7 @@ main(void) {
   }
   send_i32(EV_SPAWNED, (int32_t)child);
 
+  set_nonblocking(STDIN_FILENO);
   set_nonblocking(primary);
   set_nonblocking(STDOUT_FILENO);
   set_nonblocking(STDERR_FILENO);
@@ -863,6 +864,7 @@ static volatile LONG hpc_closed = 0;
 static CRITICAL_SECTION ev_lock;  // one event frame at a time on stderr
 static CRITICAL_SECTION hpc_lock; // ResizePseudoConsole vs ClosePseudoConsole
 static volatile LONG stderr_broken = 0;
+static HANDLE exit_sent_event = NULL;
 
 // WRITE payloads, handed to the writer thread.
 static CRITICAL_SECTION in_lock;
@@ -1028,6 +1030,8 @@ wait_thread(LPVOID arg) {
   DWORD code = 1;
   GetExitCodeProcess(process, &code);
   send_i32(EV_EXIT, (int32_t)code);
+  if (exit_sent_event)
+    SetEvent(exit_sent_event);
   // The output pipe only reaches EOF once the pseudoconsole is closed.
   close_pseudo_console();
   return 0;
@@ -1223,6 +1227,14 @@ shutdown_and_exit(void) {
       kill_child();
     WaitForSingleObject(process, GRACE_MS);
   }
+  // If the child has exited, let wait_thread finish writing EV_EXIT before
+  // ExitProcess tears down all threads. Bounded in case stderr is stuck.
+  if (
+    exit_sent_event && process &&
+    WaitForSingleObject(process, 0) == WAIT_OBJECT_0
+  ) {
+    WaitForSingleObject(exit_sent_event, 1000);
+  }
   ExitProcess(0);
 }
 
@@ -1235,6 +1247,7 @@ main(void) {
   InitializeCriticalSection(&hpc_lock);
   InitializeCriticalSection(&in_lock);
   InitializeConditionVariable(&in_ready);
+  exit_sent_event = CreateEventW(NULL, TRUE, FALSE, NULL);
 
   uint8_t tag;
   uint32_t len;

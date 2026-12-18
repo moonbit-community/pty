@@ -161,10 +161,10 @@ async fn EventReader::next(self : EventReader) -> Event? {
 
 ///|
 fn encode_frame(tag : Byte, payload : BytesView) -> Bytes {
-  let buf = @buffer.Buffer(size_hint=HEADER_SIZE + payload.length())
+  let buf = @buffer.Buffer(capacity=HEADER_SIZE + payload.length())
   buf.write_byte(tag)
   buf.write_uint_le(payload.length().reinterpret_as_uint())
-  buf.write_bytes(payload)
+  buf.write_bytesview(payload)
   buf.contents()
 }
 
@@ -172,7 +172,7 @@ fn encode_frame(tag : Byte, payload : BytesView) -> Bytes {
 fn write_string(buf : @buffer.Buffer, s : StringView) -> Unit {
   let bytes = @encoding/utf8.encode(s)
   buf.write_uint_le(bytes.length().reinterpret_as_uint())
-  buf.write_bytes(bytes)
+  buf.write_bytesview(bytes)
 }
 
 ///|
@@ -217,7 +217,7 @@ fn SpawnRequest::encode(self : SpawnRequest) -> Bytes {
 
 ///|
 fn encode_resize(rows : Int32, cols : Int32) -> Bytes {
-  let buf = @buffer.Buffer(size_hint=4)
+  let buf = @buffer.Buffer(capacity=4)
   buf.write_uint16_le(rows.to_uint16())
   buf.write_uint16_le(cols.to_uint16())
   encode_frame(CMD_RESIZE, buf.contents())

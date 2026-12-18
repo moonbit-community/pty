@@ -1,10 +1,11 @@
-///|
+----
 import {
   "moonbitlang/async",
   "moonbitlang/async/fs",
   "moonbitlang/core/cmp",
   "moonbitlang/core/env",
 }
+----
 
 ///|
 /// Regenerate `internal/sidecar/sidecars.generated.mbt` from the sidecar
