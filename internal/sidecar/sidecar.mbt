@@ -74,14 +74,20 @@ pub async fn Sidecar::spawn(request : SpawnRequest) -> Sidecar {
     errdefer events_pipe.close()
     defer child_stdout.close()
     defer child_stderr.close()
-    @async/process.spawn_orphan(
-      path,
-      [],
-      stdin=child_stdin,
-      stdout=child_stdout,
-      stderr=child_stderr,
-      no_console_window=true,
-    )
+    // `spawn_orphan` runs on a worker thread: protect it from cancellation so
+    // the worker finishes touching the pipe descriptors and hands back the
+    // sidecar pid, which `errdefer sidecar.close()` below then shuts down and
+    // reaps cleanly instead of stranding an orphan sidecar.
+    @async.protect_from_cancel(() => {
+      @async/process.spawn_orphan(
+        path,
+        [],
+        stdin=child_stdin,
+        stdout=child_stdout,
+        stderr=child_stderr,
+        no_console_window=true,
+      )
+    })
   }
   let sidecar = {
     pid,
@@ -110,6 +116,9 @@ pub async fn Sidecar::spawn(request : SpawnRequest) -> Sidecar {
   // From here on the sidecar process exists and must be reaped on every
   // exit path; it also owns the temporary directory now.
   errdefer sidecar.close()
+  if @async.is_being_cancelled() {
+    @async.pause()
+  }
   sidecar.send(request.encode())
   match sidecar.events.next() {
     Some(Spawned(child_pid)) => {

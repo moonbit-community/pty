@@ -36,6 +36,16 @@ rationale. Nothing here is pending work; it is documented so it doesn't get
   to re-raise (`@async.pause`) is an unrelated scheduling yield. The
   SIGHUP-ignoring child test in `pty_unix_test.mbt` is the guard — it fails if
   the cleanup does not run.
+- `Handle::to_raw_fd_stream` (`internal/handle/handle.mbt`) wraps
+  `@async/raw_fd.RawFdStream(fd)` in `@async.protect_from_cancel`, then checks
+  `@async.is_being_cancelled()` to close the stream and `@async.pause()`.
+  Reason: `RawFdStream(fd)` probes the descriptor's kind on a worker thread
+  (`kind_of_fd`) without closing `fd` when cancelled, leaking the descriptor
+  even though its contract claims ownership transfer. Protecting the probe
+  ensures the worker thread finishes before `close()`, and unwinding
+  immediately avoids forking or calling `CreateProcessW` on a cancelled task.
+  `pty_wbtest.mbt` guards this (`spawn: cancellation mid-startup does not leak
+  file descriptors`).
 
 ## The wasm sidecar
 
