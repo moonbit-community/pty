@@ -36,7 +36,7 @@ priv struct Target {
   key : String
   zig_target : String
   exe_suffix : String
-  extra_flags : Array[String]
+  strip_elf_comment : Bool
 }
 
 ///|
@@ -46,31 +46,31 @@ let targets : Array[Target] = [
     key: "linux-arm64",
     zig_target: "aarch64-linux-gnu.2.17",
     exe_suffix: "",
-    extra_flags: [],
+    strip_elf_comment: true,
   },
   {
     key: "linux-x86_64",
     zig_target: "x86_64-linux-gnu.2.17",
     exe_suffix: "",
-    extra_flags: [],
+    strip_elf_comment: true,
   },
   {
     key: "macos-arm64",
     zig_target: "aarch64-macos.11.0",
     exe_suffix: "",
-    extra_flags: [],
+    strip_elf_comment: false,
   },
   {
     key: "macos-x86_64",
     zig_target: "x86_64-macos.11.0",
     exe_suffix: "",
-    extra_flags: [],
+    strip_elf_comment: false,
   },
   {
     key: "windows-x86_64",
     zig_target: "x86_64-windows-gnu",
     exe_suffix: ".exe",
-    extra_flags: [],
+    strip_elf_comment: false,
   },
 ]
 
@@ -133,6 +133,15 @@ async fn build_with_zig(entries : Array[(String, Bytes)]) -> Unit {
       _ => ()
     }
   }
+  // Distro-packaged Zig (e.g. Homebrew) stamps a vendor prefix into the ELF
+  // `.comment` section ("Homebrew clang / LLD") that differs from the
+  // official tarball used in CI; discarding `.comment` keeps builds
+  // byte-for-byte identical across hosts.
+  let discard_comment = "\{tmp_dir}/discard-comment.ld"
+  @fs.write_text(
+    discard_comment,
+    "SECTIONS { /DISCARD/ : { *(.comment) } } INSERT AFTER .text;\n",
+  )
   for target in targets {
     let out_path = "\{tmp_dir}/sidecar-\{target.key}\{target.exe_suffix}"
     let args : Array[String] = [
@@ -142,11 +151,13 @@ async fn build_with_zig(entries : Array[(String, Bytes)]) -> Unit {
       "-Os",
       "-s",
       "-Wall",
-      ..target.extra_flags,
-      "-o",
-      out_path,
-      SOURCE,
     ]
+    if target.strip_elf_comment {
+      args.push("-Wl,-T,\{discard_comment}")
+    }
+    args.push("-o")
+    args.push(out_path)
+    args.push(SOURCE)
     let result = @process.run(
       "zig",
       args,
