@@ -29,11 +29,25 @@ pub fn Handle::close(self : Handle) -> Unit {
 
 ///|
 /// Wraps the handle in a `@async/raw_fd.RawFdStream` for asynchronous reads
-/// and writes.
+/// and writes. The stream owns the descriptor from here on, whether or not
+/// this call succeeds: do not close the handle afterwards.
+///
+/// `@async/raw_fd.RawFdStream(fd)` probes the descriptor's kind on a worker
+/// thread (`kind_of_fd`) and leaks `fd` when cancelled mid-probe. Protect the
+/// construction so the worker finishes before we touch the descriptor, then
+/// close the stream and let cancellation unwind immediately instead of
+/// continuing to spawn a child on a dead task.
 pub async fn Handle::to_raw_fd_stream(
   self : Handle,
 ) -> @async/raw_fd.RawFdStream {
-  RawFdStream(self.0)
+  let stream = @async.protect_from_cancel(() => {
+    @async/raw_fd.RawFdStream(self.0)
+  })
+  if @async.is_being_cancelled() {
+    stream.close()
+    @async.pause()
+  }
+  stream
 }
 
 ///|

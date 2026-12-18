@@ -51,6 +51,12 @@ async test "wait_with: returns the waiter's result" {
 }
 
 ///|
+// Whitebox tests that measure the process-global lowest free descriptor must
+// not overlap with each other: two concurrent pty sessions hold up to 12+ pipe
+// descriptors on wasm, which would trip the `< 8` leak bound even with no leak.
+let fd_probe_lock : @async.Mutex = @async.Mutex()
+
+///|
 // Guards what `with_pty` exists for: a session must give its descriptors
 // back when it ends, not when some enclosing task group does. The kernel
 // hands out the lowest free descriptor number, so sessions that release
@@ -59,6 +65,8 @@ async test "wait_with: returns the waiter's result" {
 // room to confuse the two.
 async test "with_pty: sessions do not accumulate file descriptors" {
   guard !(@async.platform is Windows) else { return }
+  fd_probe_lock.acquire()
+  defer fd_probe_lock.release()
   // The lowest free descriptor once a session is over, probed with a pipe.
   async fn session_fd() -> Int64 {
     with_pty("true", [], pty => ignore(pty.read_all()))
@@ -77,6 +85,41 @@ async test "with_pty: sessions do not accumulate file descriptors" {
     }
   }
   assert_true(highest - first < 8)
+}
+
+///|
+// Guards against leaking descriptors when `spawn` is cancelled mid-startup
+// (in particular while `Handle::to_raw_fd_stream` is probing the descriptor's
+// kind on a worker thread on native, or `Sidecar::spawn` is launching the
+// sidecar on wasm; see docs/invariants.md). Twenty cancelled spawns against a
+// bound of 8 catches a 1-fd-per-cancellation leak reliably.
+async test "spawn: cancellation mid-startup does not leak file descriptors" {
+  guard !(@async.platform is Windows) else { return }
+  fd_probe_lock.acquire()
+  defer fd_probe_lock.release()
+  // Warm up any one-time initialization (such as the cached wasm sidecar path)
+  // so cancellations land inside the per-spawn pipe/handle setup.
+  with_pty("true", [], pty => ignore(pty.read_all()))
+  fn lowest_fd() -> Int64 raise {
+    let (r, w) = @async/pipe.pipe()
+    let fd = descriptor_number(r)
+    r.close()
+    w.close()
+    fd
+  }
+  let before = lowest_fd()
+  let mut highest = before
+  for _ in 0..<20 {
+    @async.with_task_group() <| g => {
+      g.spawn_bg(no_wait=true, () => spawn(g, "sleep", ["10"]) |> ignore())
+      g.return_immediately(())
+    }
+    let fd = lowest_fd()
+    if fd > highest {
+      highest = fd
+    }
+  }
+  assert_true(highest - before < 8)
 }
 
 ///|
