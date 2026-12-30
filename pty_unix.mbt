@@ -201,7 +201,7 @@ pub async fn spawn(
           )
         }
       }
-      error_reader.read_all().binary()
+      error_reader.read_all()
     }
     match report {
       [i32le(errno)] => {

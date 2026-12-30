@@ -31,6 +31,10 @@ struct moonbit_pty_unix {
   int32_t replica;
 };
 
+MOONBIT_FFI_EXPORT
+int32_t
+moonbit_pty_unix_get_invalid_handle(void) { return -1; }
+
 /**
  * Configure the replica the way a program expects a real terminal to behave:
  * canonical input, echo, and the usual control characters. Programs that want

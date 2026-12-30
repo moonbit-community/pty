@@ -53,8 +53,8 @@ pub async fn Handle::to_raw_fd_stream(
 }
 
 ///|
-/// `Fd` is an opaque `#external` pointer type on win32, so the invalid value
-/// (INVALID_HANDLE_VALUE) can only be produced by the C side.
+/// `Fd` is an opaque type, so the invalid value (INVALID_HANDLE_VALUE on
+/// win32, -1 on unix) can only be produced by the C side.
 #cfg(platform="windows")
 pub extern "c" fn Handle::invalid() -> Handle = "moonbit_pty_win32_get_invalid_handle"
 
@@ -63,9 +63,7 @@ pub extern "c" fn Handle::invalid() -> Handle = "moonbit_pty_win32_get_invalid_h
 /// INVALID_HANDLE_VALUE on win32); used as the placeholder in out-parameter
 /// arrays the C side fills in.
 #cfg(not(platform="windows"))
-pub fn Handle::invalid() -> Handle {
-  Handle(-1)
-}
+pub extern "c" fn Handle::invalid() -> Handle = "moonbit_pty_unix_get_invalid_handle"
 
 ///|
 /// Recovers the `Handle` behind a `RawFdStream` without taking ownership of

@@ -114,7 +114,7 @@ async test "@pty.spawn handles unicode paths and argv" {
     with_tmpdir(prefix="moonbit-pty-unicode") <| tmpdir => {
       // Unicode exercises the UTF-8 encoding of all three spawn inputs at
       // once: `cwd` (chdir), the resolved file (execve), and argv (echoed
-      // back through the pty and decoded by `.text()`). CJK on purpose —
+      // back through the pty and decoded by `pty.text.read_all()`). CJK on purpose —
       // unaffected by macOS's NFD filename normalization, so the bytes
       // written are the bytes execve sees on every platform.
       let cwd = "\{tmpdir}/路径"
