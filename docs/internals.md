@@ -10,7 +10,7 @@ in `moon.pkg` and file-level `targets`:
 
 - **`native`** (`pty.c`, `internal/handle`, `pty_unix.mbt`, `pty_win32.mbt`):
   drives the OS pseudo-terminal directly in-process via C FFI and
-  `moonbitlang/async/raw_fd`. Native builds never import `internal/sidecar`
+  `moonbitlang/core/async/raw_fd`. Native builds never import `internal/sidecar`
   or embed any sidecar binaries.
 - **`wasm`** (`pty_wasm.mbt`, `internal/sidecar`, `sidecar/sidecar.c`):
   each pty is held by a small C program, the sidecar (`sidecar/sidecar.c`),
@@ -53,9 +53,9 @@ rather than each platform's ambient default:
   `/usr/bin:/bin`, as `execvp` does.
 
 A `file` that cannot be resolved raises before any process or ConPTY is
-created. Failures throughout the library are the usual
-`@moonbitlang/async/os_error.OSError(code, context~)`, with `code` taken
-from `errno` on unix and `GetLastError()` on Windows.
+created. Failures throughout the library are `@os_error.OsError` values
+created from the platform error code (`errno` on unix, `GetLastError()` on
+Windows), with a cross-platform `@os_error.Kind` and a context string.
 
 ### Windows drive-letter forms
 

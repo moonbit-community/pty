@@ -111,10 +111,8 @@ async fn EventReader::fill(self : EventReader, needed : Int32) -> Bool {
     self.buf = grown
   }
   while self.len < needed {
-    let n = self.reader.read(
-      self.buf,
-      offset=self.len,
-      max_len=self.buf.length() - self.len,
+    let n = self.reader.read_into(
+      self.buf.mut_view(start=self.len, end=self.buf.length()),
     )
     if n == 0 {
       if self.len == 0 {

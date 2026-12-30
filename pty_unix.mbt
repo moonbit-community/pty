@@ -1,21 +1,25 @@
 ///|
 /// A pseudo-terminal attached to a spawned child process.
 ///
-/// `Pty` implements `@async/io.Reader` and `@async/io.Writer`: writes send
-/// input to the child's terminal, reads carry the terminal's output (stdout
-/// and stderr merged). On Windows the output is a ConPTY screen rendering,
-/// so it is wrapped in VT escape sequences (including an initial
+/// `Pty` implements `@async/io.BinaryReader` and `@async/io.BinaryWriter`:
+/// writes send input to the child's terminal, reads carry the terminal's
+/// output (stdout and stderr merged). The `text` field provides UTF-8 text
+/// I/O over the same stream. On Windows the output is a ConPTY screen
+/// rendering, so it is wrapped in VT escape sequences (including an initial
 /// clear-screen) rather than being the child's raw bytes.
 ///
 /// The pty's resources are released when the task group passed to `spawn`
 /// exits. If the group is cancelled, the child gets a 5 s grace period,
 /// then a hard kill.
 #cfg(not(platform="windows"))
-struct Pty {
-  closed : Ref[Bool]
-  primary : @async/raw_fd.RawFdStream
-  pid : Int32
-  result : @async.Task[Int32]
+pub struct Pty {
+  text : @async/io.Utf8TextView
+  priv closed : Ref[Bool]
+  priv primary : @async/raw_fd.RawFdStream
+  priv reader_ctrl : @async/io.BinaryReaderController
+  priv writer_ctrl : @async/io.BinaryWriterController
+  priv pid : Int32
+  priv result : @async.Task[Int32]
 }
 
 ///|
@@ -71,13 +75,13 @@ extern "c" fn pty_unix_create_error_pipe(
 ///   the group exits as soon as its own tasks are done, terminating the
 ///   child.
 ///
-/// The returned `Pty` implements `@async/io.Reader` and `@async/io.Writer`,
-/// and its resources are released when `group` exits. Raises
-/// `@os_error.OSError` if the pty cannot be opened or the child cannot be
-/// spawned.
+/// The returned `Pty` implements `@async/io.BinaryReader` and
+/// `@async/io.BinaryWriter`, and its resources are released when `group`
+/// exits. Raises `@os_error.OsError` if the pty cannot be opened or the
+/// child cannot be spawned.
 #cfg(not(platform="windows"))
-pub async fn[X] spawn(
-  group : @async.TaskGroup[X],
+pub async fn spawn(
+  group : @async.TaskGroup,
   rows~ : Int32 = 24,
   cols~ : Int32 = 80,
   file : StringView,
@@ -92,7 +96,8 @@ pub async fn[X] spawn(
     @handle.Handle::invalid(),
   ]
   if pty_unix_open(pty, rows~, cols~) < 0 {
-    raise @os_error.OSError(@os_error.get_errno(), context="@pty.spawn")
+    @os_error.check_errno("@pty.spawn")
+    raise @os_error.from_errno(0, context="@pty.spawn")
   }
   let primary_handle = pty[0]
   let replica = pty[1]
@@ -124,7 +129,7 @@ pub async fn[X] spawn(
     @encoding/utf8.encode(path_strings[i])
   })
   // `argv[0]` is `file` verbatim, not the candidate `execve` picked. This is
-  // what `execvp` (hence moonbitlang/async's `posix_spawnp`) does, and programs
+  // what `execvp` (hence `moonbitlang/core/async`'s process spawn) does, and programs
   // that dispatch on `argv[0]` — busybox-style multi-call binaries, shells
   // checking for a leading `-` — need to see what the caller wrote.
   let argv = FixedArray::makei(args.length() + 1, i => {
@@ -157,7 +162,8 @@ pub async fn[X] spawn(
       @handle.Handle::invalid(),
     ]
     if pty_unix_create_error_pipe(efds) < 0 {
-      raise @os_error.OSError(@os_error.get_errno(), context="@pty.spawn")
+      @os_error.check_errno("@pty.spawn")
+      raise @os_error.from_errno(0, context="@pty.spawn")
     }
     let error_writer = efds[1]
     let error_reader = {
@@ -166,10 +172,18 @@ pub async fn[X] spawn(
     }
     let pid = pty_unix_spawn(pty, error_writer, path, argv, envp, cwd)
     if pid < 0 {
-      let errno = @os_error.get_errno()
+      let err : @os_error.OsError? = try {
+        @os_error.check_errno("@pty.spawn")
+        None
+      } catch {
+        err => Some(err)
+      }
       error_writer.close()
       error_reader.close()
-      raise @os_error.OSError(errno, context="@pty.spawn")
+      match err {
+        Some(err) => raise err
+        None => raise @os_error.from_errno(0, context="@pty.spawn")
+      }
     }
     error_writer.close()
     close_replica()
@@ -187,17 +201,17 @@ pub async fn[X] spawn(
           )
         }
       }
-      error_reader.read_all().binary()
+      error_reader.read_all()
     }
     match report {
       [i32le(errno)] => {
         @async/process.wait_pid(pid) |> ignore()
-        raise @os_error.OSError(errno, context="@pty.spawn")
+        raise @os_error.from_errno(errno, context="@pty.spawn")
       }
       [] => ()
       _ => {
         @async/process.wait_pid(pid) |> ignore()
-        raise @os_error.OSError(EIO, context="@pty.spawn")
+        raise @os_error.from_errno(EIO, context="@pty.spawn")
       }
     }
     pid
@@ -216,9 +230,9 @@ pub async fn[X] spawn(
     } else {
       // Cancelled: reap the child anyway — close its terminal, give it the
       // grace period, then kill the group — and complete with its exit
-      // status, like `@async/process.spawn` does. `try ... catch` no longer
-      // observes cancellation (async 0.22), so this match is the only thing
-      // that makes the cleanup run at all.
+      // status, like `@async/process.spawn` does. `try ... catch` does not
+      // observe cancellation, so this match is the only thing that makes the
+      // cleanup run at all.
       @async.protect_from_cancel() <| () => {
         wait_with(() => @async/process.wait_pid(pid)) <| () => {
           close_primary()
@@ -229,7 +243,17 @@ pub async fn[X] spawn(
     }
   }
   group.add_defer() <| () => { close_primary() }
-  { closed, primary, pid, result, }
+  let pty : Pty = {
+    text: @async/io.Utf8TextView::new_uninitialized(),
+    closed,
+    primary,
+    reader_ctrl: @async/io.BinaryReaderController(),
+    writer_ctrl: @async/io.BinaryWriterController(),
+    pid,
+    result,
+  }
+  pty.text.set_inner(pty)
+  pty
 }
 
 ///|
@@ -255,38 +279,77 @@ pub fn Pty::pid(self : Pty) -> Int32 {
 
 ///|
 #cfg(not(platform="windows"))
-#warnings("-alert_internal")
-pub impl @async/io.Reader for Pty with fn _get_internal_buffer(self : Pty) -> @async/io.ReaderBuffer {
-  @async/io.Reader::_get_internal_buffer(self.primary)
-}
-
-///|
-#cfg(not(platform="windows"))
 const EIO : Int32 = 5
 
 ///|
 #cfg(not(platform="windows"))
-pub impl @async/io.Reader for Pty with fn _direct_read(
-  self : Pty,
-  buf : FixedArray[Byte],
-  offset~ : Int32,
-  max_len~ : Int32,
-) -> Int32 {
-  @async/io.Reader::_direct_read(self.primary, buf, offset~, max_len~) catch {
-    @os_error.OSError(EIO, ..) => 0
-    error => raise error
+pub impl @async/io.BinaryReader for Pty
+
+///|
+#cfg(not(platform="windows"))
+impl @async/io.BinaryReaderImpl for Pty with fn name(_self) {
+  "@pty.Pty"
+}
+
+///|
+#cfg(not(platform="windows"))
+impl @async/io.BinaryReaderImpl for Pty with fn get_controller(self) {
+  self.reader_ctrl
+}
+
+///|
+#cfg(not(platform="windows"))
+impl @async/io.BinaryReaderImpl for Pty with fn raw_read_impl(
+  self,
+  buf,
+  offset~,
+  max_len~,
+) {
+  self.primary.read_into(buf.mut_view(start=offset, end=offset + max_len)) catch {
+    @async/io.ReaderError::TransportError(
+      @os_error.OsError(_, raw_code=EIO, ..),
+      ..
+    ) => 0
+    @async/io.ReaderError::TransportError(err, ..) => raise err
+    err => raise err
   }
 }
 
 ///|
 #cfg(not(platform="windows"))
-pub impl @async/io.Writer for Pty with fn write_once(
-  self : Pty,
-  buf : Bytes,
-  offset~ : Int32,
-  len~ : Int32,
-) -> Int32 {
-  self.primary.write_once(buf, offset~, len~)
+pub impl @async/io.BinaryWriter for Pty
+
+///|
+#cfg(not(platform="windows"))
+impl @async/io.BinaryWriterImpl for Pty with fn name(_self) {
+  "@pty.Pty"
+}
+
+///|
+#cfg(not(platform="windows"))
+impl @async/io.BinaryWriterImpl for Pty with fn get_controller(self) {
+  self.writer_ctrl
+}
+
+///|
+#cfg(not(platform="windows"))
+impl @async/io.BinaryWriterImpl for Pty with fn raw_write_impl(
+  self,
+  buf,
+  offset~,
+  len~,
+) {
+  self.primary.write(buf[offset:offset + len]) catch {
+    @async/io.WriterError::TransportError(err, ..) => raise err
+    @async/io.WriterError::.. as err => raise err
+  }
+  len
+}
+
+///|
+#cfg(not(platform="windows"))
+impl @async/io.BinaryWriterImpl for Pty with fn flush_partial_data(self) {
+  ignore(self)
 }
 
 ///|
@@ -304,7 +367,7 @@ const EBADF : Int32 = 9
 
 ///|
 /// Resizes the child's terminal, in characters.
-/// Raises `@os_error.OSError` if the resize fails, including when the pty
+/// Raises `@os_error.OsError` if the resize fails, including when the pty
 /// has already been closed (for example after the owning task group has
 /// exited).
 // `async` to match the wasm sidecar backend's signature so callers stay
@@ -313,9 +376,10 @@ const EBADF : Int32 = 9
 #warnings("-unused_async")
 pub async fn Pty::resize(self : Pty, rows~ : Int32, cols~ : Int32) -> Unit {
   if self.closed.val {
-    raise @os_error.OSError(EBADF, context="@pty.Pty::resize")
+    raise @os_error.from_errno(EBADF, context="@pty.Pty::resize")
   }
   if pty_resize(@handle.borrow_raw_fd_stream(self.primary), rows~, cols~) != 0 {
-    raise @os_error.OSError(@os_error.get_errno(), context="@pty.Pty::resize")
+    @os_error.check_errno("@pty.Pty::resize")
+    raise @os_error.from_errno(0, context="@pty.Pty::resize")
   }
 }

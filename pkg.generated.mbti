@@ -2,33 +2,41 @@
 package "moonbit-community/pty"
 
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/io",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/io",
 }
 
 // Values
-pub async fn[X] spawn(@async.TaskGroup[X], rows? : Int32, cols? : Int32, StringView, ArrayView[StringView], extra_env? : Map[String, String], inherit_env? : Bool, cwd? : StringView, no_wait? : Bool) -> Pty
+pub async fn spawn(@async.TaskGroup, rows? : Int32, cols? : Int32, StringView, ArrayView[StringView], extra_env? : Map[String, String], inherit_env? : Bool, cwd? : StringView, no_wait? : Bool) -> Pty
 
 pub async fn[T] with_pty(rows? : Int32, cols? : Int32, StringView, ArrayView[StringView], extra_env? : Map[String, String], inherit_env? : Bool, cwd? : StringView, async (Pty) -> T) -> T
 
 // Errors
 
 // Types and methods
-type Pty
-pub async fn Pty::drop(Self, Int32) -> Int32
+pub struct Pty {
+  text : @io.Utf8TextView
+  // private fields
+}
+pub async fn Pty::drop_all(Self) -> Int64 raise @io.ReaderError
+pub async fn Pty::drop_exactly(Self, Int32) -> Unit raise @io.ReaderError
+pub async fn Pty::peek(Self) -> BytesView? raise @io.ReaderError
+pub async fn Pty::peek_at_least(Self, Int32) -> BytesView raise @io.ReaderError
+pub async fn Pty::peek_exactly(Self, Int32) -> BytesView raise @io.ReaderError
+pub async fn Pty::peek_until(Self, BytesView, include_delimiter? : Bool) -> BytesView? raise @io.ReaderError
 pub fn Pty::pid(Self) -> Int32
-pub async fn Pty::read(Self, FixedArray[Byte], offset? : Int32, max_len? : Int32) -> Int32
-pub async fn Pty::read_all(Self) -> &@io.Data
-pub async fn Pty::read_exactly(Self, Int32) -> Bytes
-pub async fn Pty::read_some(Self, max_len? : Int32) -> Bytes?
-pub async fn Pty::read_until(Self, StringView) -> String?
+pub async fn Pty::read(Self) -> Bytes? raise @io.ReaderError
+pub async fn Pty::read_all(Self) -> Bytes raise @io.ReaderError
+pub async fn Pty::read_at_least(Self, Int32) -> Bytes raise @io.ReaderError
+pub async fn Pty::read_exactly(Self, Int32) -> Bytes raise @io.ReaderError
+pub async fn Pty::read_into(Self, MutArrayView[Byte]) -> Int32 raise @io.ReaderError
+pub async fn Pty::read_until(Self, BytesView, include_delimiter? : Bool) -> Bytes? raise @io.ReaderError
 pub async fn Pty::resize(Self, rows~ : Int32, cols~ : Int32) -> Unit
 pub async fn Pty::wait(Self) -> Int32
-pub async fn Pty::write(Self, &@io.Data) -> Unit
-pub async fn Pty::write_once(Self, Bytes, offset~ : Int32, len~ : Int32) -> Int32
-pub async fn Pty::write_reader(Self, &@io.Reader) -> Unit
-pub impl @io.Reader for Pty
-pub impl @io.Writer for Pty
+pub async fn Pty::write(Self, BytesView) -> Unit raise @io.WriterError
+pub async fn Pty::write_reader(Self, &@io.BinaryReader) -> Unit
+pub impl @io.BinaryReader for Pty
+pub impl @io.BinaryWriter for Pty
 
 // Type aliases
 

@@ -67,14 +67,11 @@ async test "with_pty: sessions do not accumulate file descriptors" {
   guard !(@async.platform is Windows) else { return }
   fd_probe_lock.acquire()
   defer fd_probe_lock.release()
-  // The lowest free descriptor once a session is over, probed with a pipe.
+  // The lowest free descriptor once a session is over, probed by opening a
+  // fresh file.
   async fn session_fd() -> Int64 {
     with_pty("true", [], pty => ignore(pty.read_all()))
-    let (r, w) = @async/pipe.pipe()
-    let fd = descriptor_number(r)
-    r.close()
-    w.close()
-    fd
+    lowest_fd()
   }
   let first = session_fd()
   let mut highest = first
@@ -100,19 +97,12 @@ async test "spawn: cancellation mid-startup does not leak file descriptors" {
   // Warm up any one-time initialization (such as the cached wasm sidecar path)
   // so cancellations land inside the per-spawn pipe/handle setup.
   with_pty("true", [], pty => ignore(pty.read_all()))
-  fn lowest_fd() -> Int64 raise {
-    let (r, w) = @async/pipe.pipe()
-    let fd = descriptor_number(r)
-    r.close()
-    w.close()
-    fd
-  }
   let before = lowest_fd()
   let mut highest = before
   for _ in 0..<20 {
     @async.with_task_group() <| g => {
       g.spawn_bg(no_wait=true, () => spawn(g, "sleep", ["10"]) |> ignore())
-      g.return_immediately(())
+      g.return_immediately()
     }
     let fd = lowest_fd()
     if fd > highest {
@@ -123,26 +113,46 @@ async test "spawn: cancellation mid-startup does not leak file descriptors" {
 }
 
 ///|
-// The descriptor number behind `r`, for the leak test above. `fd()` is the
-// descriptor (`Int32`) on native Unix. On wasm it is moonrun's `UInt64`
-// handle: a generation in the high 32 bits and a reused slot in the low 32,
-// and the slot behaves like the lowest free descriptor. Both print as
-// decimal digits.
-//
-// The one `#cfg` left in the tests, for a type rather than a behavior: on
-// Windows native `Fd` is an opaque HANDLE with no number to read, and the
-// leak test returns before calling this.
-#cfg(not(platform="windows"))
-fn descriptor_number(r : @async/pipe.PipeRead) -> Int64 {
-  let n = r
-    .fd()
-    .to_string()
-    .fold(init=0L, (n, c) => n * 10 + (c.to_int() - '0'.to_int()).to_int64())
-  n & 0xFFFF_FFFFL
+
+///|
+// The lowest free descriptor, probed by opening a fresh file.
+async fn lowest_fd() -> Int64 {
+  let file = @async/fs.open("/dev/null", mode=ReadOnly)
+  let fd = descriptor_number(file.fd())
+  file.close()
+  fd
 }
 
 ///|
-#cfg(platform="windows")
-fn descriptor_number(_r : @async/pipe.PipeRead) -> Int64 {
+// The descriptor number behind `fd`, for the leak test above. On native Unix
+// `@async/types.Fd` wraps the `Int32` descriptor. On wasm it wraps moonrun's
+// `UInt64` handle: a generation in the high 32 bits and a reused slot in the
+// low 32, and the slot behaves like the lowest free descriptor.
+//
+// The `#cfg`s here are for representation, not behavior: on native Windows
+// `Fd` is an opaque HANDLE with no number to read, and the leak tests return
+// before calling this.
+#cfg(all(target="native", not(platform="windows")))
+fn fd_raw(fd : @async/types.Fd) -> Int32 = "%identity"
+
+///|
+#cfg(target="wasm")
+fn fd_raw(fd : @async/types.Fd) -> UInt64 = "%identity"
+
+///|
+#cfg(all(target="native", not(platform="windows")))
+fn descriptor_number(fd : @async/types.Fd) -> Int64 {
+  fd_raw(fd).to_int64() & 0xFFFF_FFFFL
+}
+
+///|
+#cfg(target="wasm")
+fn descriptor_number(fd : @async/types.Fd) -> Int64 {
+  (fd_raw(fd) & 0xFFFF_FFFFUL).reinterpret_as_int64()
+}
+
+///|
+#cfg(all(target="native", platform="windows"))
+fn descriptor_number(_fd : @async/types.Fd) -> Int64 {
   abort("@pty test: descriptor numbers are not observable on Windows")
 }

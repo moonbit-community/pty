@@ -2,7 +2,7 @@
 package "moonbit-community/pty/internal/sidecar"
 
 import {
-  "moonbitlang/async/process",
+  "moonbitlang/core/async/process",
 }
 
 // Values

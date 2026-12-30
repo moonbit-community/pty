@@ -14,28 +14,25 @@ rationale. Nothing here is pending work; it is documented so it doesn't get
   cleanup); keep the two in sync by hand.
 - In the cancellation cleanup the exit waiter is a spawned task
   (`wait_with` in `pty.mbt`), never the main task of a `with_task_group`.
-  Reason: moonbitlang/async's `with_task_group` aborts the process
-  (`result.unwrap()` on a `Done` group with no result, `task_group.mbt:270` as
-  of 0.22.4) when its main task is cancelled directly by the runtime, which
-  `EventLoop::cleanup` does to every fd/pid waiter after a fatal error in the
-  host event loop. With the waiter as a child task the group fails with
-  `@async.WaitedTaskAlreadyCancelled` instead, and `Task::wait` propagates that error.
+  Reason: if the runtime cancels the waiter directly (what `EventLoop::cleanup`
+  does to every fd/pid waiter after a fatal error in the host event loop), the
+  task group fails with `@async.WaitedTaskAlreadyCancelled` and `wait_with`
+  propagates that error, instead of the group body itself being cancelled.
   `pty_wbtest.mbt` guards this by cancelling the waiter through the `on_waiter`
   hook; the end-to-end reproduction (a fake `ExternalEventLoop` whose `poll`
   raises while the cleanup group is alive) is not in the repo. Do not fold the
   waiter back into the main task.
 - The cleanup that runs after cancellation is entered through
   `@async.handle_cancellation` + `@async.protect_from_cancel`, never a `catch`
-  arm (decided 2026-09-22, async 0.22). In 0.22 `catch` stopped observing
-  cancellation — `Cancelled` is no longer an error, the signal is a runtime
-  primitive — so the `error if @async.is_being_cancelled()` form the library
-  used at 0.21 became dead code: closing the terminal, the grace period, and
-  the SIGKILL silently stopped running while the code still looked
-  responsible. The 0.22 form completes with the child's exit status rather
-  than re-raising, like 0.22's own `@async/process.spawn`; the only public way
-  to re-raise (`@async.pause`) is an unrelated scheduling yield. The
-  SIGHUP-ignoring child test in `pty_unix_test.mbt` is the guard — it fails if
-  the cleanup does not run.
+  arm. `catch` does not observe cancellation — the cancellation signal is a
+  runtime primitive, not an error — so the old
+  `error if @async.is_being_cancelled()` form became dead code: closing the
+  terminal, the grace period, and the SIGKILL silently stopped running while
+  the code still looked responsible. The current form completes with the
+  child's exit status rather than re-raising, like `@async/process.spawn`; the
+  only public way to re-raise (`@async.pause`) is an unrelated scheduling
+  yield. The SIGHUP-ignoring child test in `pty_unix_test.mbt` is the guard —
+  it fails if the cleanup does not run.
 - `Handle::to_raw_fd_stream` (`internal/handle/handle.mbt`) wraps
   `@async/raw_fd.RawFdStream(fd)` in `@async.protect_from_cancel`, then checks
   `@async.is_being_cancelled()` to close the stream and `@async.pause()`.
@@ -77,9 +74,9 @@ rationale. Nothing here is pending work; it is documented so it doesn't get
   while waiting drops out of the waiting set, so its late reply is never
   taken by the next resize.
 - Errors from the event stream are kept in `Sidecar::failure` from a
-  `catch`, not set from an `errdefer`: since async 0.22 `errdefer` also runs
-  on cancellation, and a merely cancelled read must not mark the stream
-  dead (it made every cancellation path report a lost sidecar).
+  `catch`, not set from an `errdefer`: `errdefer` also runs on cancellation,
+  and a merely cancelled read must not mark the stream dead (it made every
+  cancellation path report a lost sidecar).
 - The Unix sidecar uses `select`, not `poll`: macOS `poll()` does not
   support character devices such as the pty primary.
 - The sidecar ignores SIGHUP, SIGINT and SIGQUIT and lives exactly as long

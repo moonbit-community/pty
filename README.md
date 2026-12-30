@@ -1,7 +1,7 @@
 # moonbit-community/pty
 
 Cross-platform PTY (pseudo-terminal) spawning for MoonBit, on the native and
-wasm targets, integrated with `moonbitlang/async` so reads and writes go
+wasm targets, integrated with `moonbitlang/core/async` so reads and writes go
 through the async event loop instead of blocking the thread.
 
 On the `native` target the library drives the OS pseudo-terminal directly
@@ -28,8 +28,8 @@ let exit_code = @pty.with_pty(
 ) <| pty => {
   let pid : Int = pty.pid()
   pty.resize(rows=40, cols=120)
-  pty.write(b"ls\nexit\n")          // Pty implements @io.Writer
-  let text = pty.read_all().text()  // ... and @io.Reader
+  pty.write(b"ls\nexit\n")          // Pty implements @io.BinaryWriter
+  let text = pty.text.read_all()    // ... and @io.BinaryReader; .text is text IO
   pty.wait()
 }
 ```
@@ -57,7 +57,7 @@ group as its first argument and otherwise the same arguments:
 @async.with_task_group() <| session => {
   let pty = @pty.spawn(session, "sh", [])
   session.spawn_bg(no_wait=true, () => forward_input(pty))
-  while pty.read_some() is Some(chunk) {
+  while pty.read() is Some(chunk) {
     handle(chunk)
   }
 }

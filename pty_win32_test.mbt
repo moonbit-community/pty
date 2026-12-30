@@ -18,9 +18,9 @@ async fn with_comspec_copied(target : StringView, f : async () -> Unit) -> Unit 
   let comspec = @env.get_env_var("ComSpec").unwrap_or(
     "C:\\Windows\\System32\\cmd.exe",
   )
-  @async/fs.write_file(
+  @async/fs.write_binary(
     target,
-    @async/fs.read_file(comspec),
+    @async/fs.read_binary(comspec),
     create_mode=CreateNew,
   )
   f()
@@ -31,7 +31,7 @@ async test "@pty.spawn (win32)" {
   guard @async.platform is Windows else { return }
   @async.with_task_group() <| g => {
     let pty = @pty.spawn(g, "moon", ["version"], rows=24, cols=80)
-    assert_true(pty.read_all().text().contains("moon"))
+    assert_true(pty.text.read_all().contains("moon"))
     assert_eq(pty.wait(), 0)
   }
 }
@@ -47,7 +47,7 @@ async test "@pty.spawn can spawn file.exe using file" {
           let pty = @pty.spawn(group, rows=24, cols=80, file) <| [
             "/c", "echo", text,
           ]
-          assert_true(pty.read_all().text().contains(text))
+          assert_true(pty.text.read_all().contains(text))
           assert_eq(pty.wait(), 0)
         }
       }
@@ -68,7 +68,7 @@ async test "@pty.spawn can spawn file.exe using cwd" {
           let pty = @pty.spawn(group, rows=24, cols=80, file, cwd=tmpdir) <| [
             "/c", "echo", text,
           ]
-          assert_true(pty.read_all().text().contains(text))
+          assert_true(pty.text.read_all().contains(text))
           assert_eq(pty.wait(), 0)
         }
       }
@@ -101,7 +101,7 @@ async test "@pty.spawn handles unicode paths (win32)" {
       with_comspec_copied("\{cwd}\\回声.exe") <| () => {
         let text = "UNICODE_CWD_OK"
         let pty = @pty.spawn(group, ".\\回声", ["/c", "echo", text], cwd~)
-        assert_true(pty.read_all().text().contains(text))
+        assert_true(pty.text.read_all().contains(text))
         assert_eq(pty.wait(), 0)
       }
     }
@@ -115,7 +115,7 @@ async test "@pty.spawn raises ERROR_FILE_NOT_FOUND for a non-existent program" {
   guard @async.platform is Windows else { return }
   @async.with_task_group() <| group => {
     try @pty.spawn(group, ".\\non-existent", []) catch {
-      @os_error.OSError(ERROR_FILE_NOT_FOUND, ..) => ()
+      @os_error.OsError(_, raw_code=ERROR_FILE_NOT_FOUND, ..) => ()
       error => raise error
     } noraise {
       _ =>
@@ -140,7 +140,7 @@ async test "@pty.spawn raises ERROR_DIRECTORY for a non-existent cwd" {
   @async.with_task_group() <| group => {
     with_tmpdir(prefix="moonbit-pty-badcwd") <| tmpdir => {
       try @pty.spawn(group, "cmd", [], cwd="\{tmpdir}\\missing") catch {
-        @os_error.OSError(ERROR_DIRECTORY, ..) => ()
+        @os_error.OsError(_, raw_code=ERROR_DIRECTORY, ..) => ()
         error => raise error
       } noraise {
         _ =>
@@ -149,7 +149,7 @@ async test "@pty.spawn raises ERROR_DIRECTORY for a non-existent cwd" {
           )
       }
       let pty = @pty.spawn(group, "cmd", ["/c", "echo", "still works"])
-      assert_true(pty.read_all().text().contains("still works"))
+      assert_true(pty.text.read_all().contains("still works"))
       assert_eq(pty.wait(), 0)
     }
   }
@@ -164,7 +164,7 @@ async test "@pty.Pty::resize raises EBADF after the group closed the pty (win32)
   }
   guard pty is Some(pty) else { fail("pty was not spawned") }
   try pty.resize(rows=10, cols=10) catch {
-    @os_error.OSError(EBADF, ..) => ()
+    @os_error.OsError(_, raw_code=EBADF, ..) => ()
     error => raise error
   } noraise {
     _ => fail("expected resize on a closed pty to raise EBADF")
@@ -201,7 +201,7 @@ async test "@pty.spawn cancellation ends a child that floods an unread pty" {
 async test "@pty.with_pty runs f with the pty and returns its result (win32)" {
   guard @async.platform is Windows else { return }
   let text = @pty.with_pty("cmd", ["/c", "echo", "hello"]) <| pty => {
-    pty.read_all().text()
+    pty.text.read_all()
   }
   assert_true(text.contains("hello"))
   assert_eq(@pty.with_pty("cmd", ["/c", "exit", "7"], pty => pty.wait()), 7)
@@ -218,7 +218,7 @@ async test "@pty.with_pty closes the pty when f returns (win32)" {
     pty
   }
   try pty.resize(rows=10, cols=10) catch {
-    @os_error.OSError(EBADF, ..) => ()
+    @os_error.OsError(_, raw_code=EBADF, ..) => ()
     error => raise error
   } noraise {
     _ => fail("expected resize after with_pty returned to raise EBADF")

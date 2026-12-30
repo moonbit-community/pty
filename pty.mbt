@@ -1,18 +1,20 @@
 ///|
 /// Sends input to the child's terminal.
-/// These are the standard `@async/io.Writer` methods with their usual
-/// semantics: `write_once` performs a single write and reports how many
-/// bytes were accepted, `write` writes the whole buffer before returning,
-/// and `write_reader` forwards everything read from another reader.
-pub extend Pty with @async/io.Writer::{write_once, write, write_reader}
+/// These are the standard `@async/io.BinaryWriter` methods with their usual
+/// semantics: `write` writes the whole buffer before returning, and
+/// `write_reader` forwards everything read from another reader.
+pub extend Pty with @async/io.BinaryWriter::{write, write_reader}
 
 ///|
 /// Reads the child's terminal output (stdout and stderr merged).
-/// These are the standard `@async/io.Reader` methods with their usual
-/// semantics: `read` reads what is immediately available, `read_some`
-/// returns as soon as some data arrives, `read_all` collects until EOF, and
-/// `read_until` / `read_exactly` / `drop` behave as documented on
-/// `@async/io.Reader`.
+/// These are the standard `@async/io.BinaryReader` methods with their usual
+/// semantics: `read_into` reads into a caller buffer, `read` returns as soon
+/// as some data arrives, `read_all` collects until EOF, and
+/// `read_until` / `read_exactly` / `drop_exactly` / `peek*` behave as
+/// documented on `@async/io.BinaryReader`.
+///
+/// For text I/O use the `text` field (`@async/io.Utf8TextView`), whose
+/// `read_all` / `write` methods encode and decode UTF-8 over this stream.
 ///
 /// Read concurrently with `Pty::wait` — do not wait for the child and only
 /// then read: the pty master is a bounded kernel queue, and on macOS the
@@ -22,19 +24,20 @@ pub extend Pty with @async/io.Writer::{write_once, write, write_reader}
 /// On Windows the output is a ConPTY screen rendering rather than a raw
 /// byte stream: expect VT escape sequences (including an initial
 /// clear-screen) surrounding the child's output.
-pub extend Pty with @async/io.Reader::{
+pub extend Pty with @async/io.BinaryReader::{
+  read_into,
   read,
-  read_some,
-  drop,
-  read_all,
-  read_until,
+  read_at_least,
+  peek,
+  peek_at_least,
   read_exactly,
+  drop_exactly,
+  peek_exactly,
+  read_all,
+  drop_all,
+  read_until,
+  peek_until,
 }
-
-///|
-#deprecated("internal")
-#doc(hidden)
-pub extend Pty with @async/io.Reader::{_direct_read, _get_internal_buffer}
 
 ///|
 /// Grace period between hanging up a cancelled child's terminal and killing
@@ -49,9 +52,7 @@ const GRACE_PERIOD_MS : Int32 = 5000
 // a spawned task on purpose, never the main task of the group: if the runtime
 // cancels the waiter directly (`EventLoop::cleanup` after a fatal error in the
 // host event loop), the group fails with `@async.WaitedTaskAlreadyCancelled`
-// instead of reaching `with_task_group`'s `result.unwrap()` on a `Done` group
-// with no result, which aborts the whole process (moonbitlang/async
-// task_group.mbt:270 as of 0.22.4). See docs/invariants.md; pty_wbtest.mbt
+// instead of cancelling the whole group. See docs/invariants.md; pty_wbtest.mbt
 // guards it. The waiter is spawned first so that it is already waiting
 // before `background` starts tearing the terminal down.
 //
@@ -64,14 +65,16 @@ async fn wait_with(
   background : async () -> Unit,
   on_waiter? : (@async.Task[Int32]) -> Unit,
 ) -> Int32 {
+  let mut result = 0
   @async.with_task_group() <| g => {
     let waiter = g.spawn(waiter)
     if on_waiter is Some(hook) {
       hook(waiter)
     }
     g.spawn_bg(no_wait=true, background)
-    waiter.wait()
+    result = waiter.wait()
   }
+  result
 }
 
 ///|
@@ -109,21 +112,25 @@ pub async fn[T] with_pty(
   // `no_wait=true`: once `f` is done nobody reads the terminal any more, so
   // waiting for the child could block forever on a full pty queue. The group
   // cancels the wait task instead, which runs the usual cancellation cleanup.
+  let result : Ref[T?] = Ref(None)
   @async.with_task_group() <| group => {
-    f(
-      spawn(
-        group,
-        rows?,
-        cols?,
-        file,
-        args,
-        extra_env?,
-        inherit_env?,
-        cwd?,
-        no_wait=true,
+    result.val = Some(
+      f(
+        spawn(
+          group,
+          rows?,
+          cols?,
+          file,
+          args,
+          extra_env?,
+          inherit_env?,
+          cwd?,
+          no_wait=true,
+        ),
       ),
     )
   }
+  result.val.unwrap()
 }
 
 ///|
