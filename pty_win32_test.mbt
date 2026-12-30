@@ -2,14 +2,9 @@
 const ERROR_FILE_NOT_FOUND : Int32 = 2
 
 ///|
-// `CreateProcessW` refuses a file that resolves but is not a valid executable
-// image. Which code it picks varies by Windows version/architecture: classic
-// is ERROR_BAD_EXE_FORMAT (193); Windows 11 was observed returning
-// ERROR_EXE_MACHINE_TYPE_MISMATCH (216) for the same text-file fixture.
-const ERROR_BAD_EXE_FORMAT : Int32 = 193
-
-///|
-const ERROR_EXE_MACHINE_TYPE_MISMATCH : Int32 = 216
+// `CreateProcessW` returns ERROR_DIRECTORY (267) when `lpCurrentDirectory`
+// does not exist.
+const ERROR_DIRECTORY : Int32 = 267
 
 ///|
 // The win32 analog of the unix "generate fixtures at test time" policy:
@@ -132,28 +127,25 @@ async test "@pty.spawn raises ERROR_FILE_NOT_FOUND for a non-existent program" {
 }
 
 ///|
-// A text file named `foo.exe` resolves but cannot start, so this is the path
-// that reaches the `pid < 0` cleanup branch (pipes + HPCON already exist and
-// must each be closed exactly once). The follow-up spawn in the same group is
-// the double-close detector: on unix the equivalent bug surfaced as EBADF in
-// whatever ran next, because the recycled fd number got closed a second time.
-async test "@pty.spawn raises ERROR_BAD_EXE_FORMAT for a non-executable .exe" {
+// A valid executable with a non-existent `cwd` resolves (GetFullPathNameW only
+// normalizes the path) and reaches `CreateProcessW`, which fails with
+// ERROR_DIRECTORY after pipes + HPCON already exist — exercising the `pid < 0`
+// / `EV_SPAWN_FAILED` cleanup branch without triggering Windows's modal "This
+// app can't run on your PC" dialog for a corrupt `.exe`. The follow-up spawn
+// in the same group is the double-close detector: on unix the equivalent bug
+// surfaced as EBADF in whatever ran next, because the recycled fd number got
+// closed a second time.
+async test "@pty.spawn raises ERROR_DIRECTORY for a non-existent cwd" {
   guard @async.platform is Windows else { return }
   @async.with_task_group() <| group => {
-    with_tmpdir(prefix="moonbit-pty-badexe") <| tmpdir => {
-      @async/fs.write_file(
-        "\{tmpdir}\\foo.exe",
-        b"not an executable",
-        create_mode=CreateNew,
-      )
-      try @pty.spawn(group, ".\\foo.exe", [], cwd=tmpdir) catch {
-        @os_error.OSError(ERROR_BAD_EXE_FORMAT, ..)
-        | @os_error.OSError(ERROR_EXE_MACHINE_TYPE_MISMATCH, ..) => ()
+    with_tmpdir(prefix="moonbit-pty-badcwd") <| tmpdir => {
+      try @pty.spawn(group, "cmd", [], cwd="\{tmpdir}\\missing") catch {
+        @os_error.OSError(ERROR_DIRECTORY, ..) => ()
         error => raise error
       } noraise {
         _ =>
           fail(
-            "expected spawn of a non-executable .exe to raise ERROR_BAD_EXE_FORMAT",
+            "expected spawn with a non-existent cwd to raise ERROR_DIRECTORY",
           )
       }
       let pty = @pty.spawn(group, "cmd", ["/c", "echo", "still works"])

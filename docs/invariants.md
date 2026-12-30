@@ -167,6 +167,8 @@ rationale. Nothing here is pending work; it is documented so it doesn't get
   ordinal-ignore-case — a known, benign divergence for exotic keys.
 - The win32 spawn failure branches are executed by the error-path tests in
   `pty_win32_test.mbt`; on failure the sidecar reports SPAWN_FAILED and
-  exits, so its handles go with the process. `CreateProcessW` on a text file
-  named `foo.exe` returns ERROR_EXE_MACHINE_TYPE_MISMATCH (216) on Windows 11,
-  not the classic ERROR_BAD_EXE_FORMAT (193) — the test accepts both.
+  exits, so its handles go with the process. To trigger a post-open
+  `CreateProcessW` failure without popping up Windows's modal "This app can't
+  run on your PC" dialog (which happens on interactive desktops for a corrupt
+  `.exe`), the test spawns `"cmd"` with a non-existent `cwd` and expects
+  `ERROR_DIRECTORY` (267).
