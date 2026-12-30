@@ -52,25 +52,16 @@ const GRACE_PERIOD_MS : Int32 = 5000
 // a spawned task on purpose, never the main task of the group: if the runtime
 // cancels the waiter directly (`EventLoop::cleanup` after a fatal error in the
 // host event loop), the group fails with `@async.WaitedTaskAlreadyCancelled`
-// instead of cancelling the whole group. See docs/invariants.md; pty_wbtest.mbt
-// guards it. The waiter is spawned first so that it is already waiting
-// before `background` starts tearing the terminal down.
-//
-// `on_waiter` is a test hook (pty_wbtest.mbt): it hands out the waiter task
-// so a test can cancel it the way the runtime would. Only that whitebox test
-// supplies it, so silence unused_optional_argument.
-#warnings("-unused_optional_argument")
+// instead of cancelling the whole group. See docs/invariants.md. The waiter is
+// spawned first so that it is already waiting before `background` starts
+// tearing the terminal down.
 async fn wait_with(
   waiter : async () -> Int32,
   background : async () -> Unit,
-  on_waiter? : (@async.Task[Int32]) -> Unit,
 ) -> Int32 {
   let mut result = 0
   @async.with_task_group() <| g => {
     let waiter = g.spawn(waiter)
-    if on_waiter is Some(hook) {
-      hook(waiter)
-    }
     g.spawn_bg(no_wait=true, background)
     result = waiter.wait()
   }

@@ -18,10 +18,9 @@ rationale. Nothing here is pending work; it is documented so it doesn't get
   does to every fd/pid waiter after a fatal error in the host event loop), the
   task group fails with `@async.WaitedTaskAlreadyCancelled` and `wait_with`
   propagates that error, instead of the group body itself being cancelled.
-  `pty_wbtest.mbt` guards this by cancelling the waiter through the `on_waiter`
-  hook; the end-to-end reproduction (a fake `ExternalEventLoop` whose `poll`
-  raises while the cleanup group is alive) is not in the repo. Do not fold the
-  waiter back into the main task.
+  The end-to-end reproduction (a fake `ExternalEventLoop` whose `poll` raises
+  while the cleanup group is alive) is not in the repo. Do not fold the waiter
+  back into the main task.
 - The cleanup that runs after cancellation is entered through
   `@async.handle_cancellation` + `@async.protect_from_cancel`, never a `catch`
   arm. `catch` does not observe cancellation — the cancellation signal is a
