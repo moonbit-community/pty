@@ -9,10 +9,11 @@ extern "c" fn win32_get_full_path_name(path : String) -> String = "moonbit_pty_w
 
 ///|
 #cfg(platform="windows")
-fn get_full_path_name(path : String) -> String raise @os_error.OSError {
+fn get_full_path_name(path : String) -> String raise @os_error.OsError {
   let full_path_name = win32_get_full_path_name(path)
   if full_path_name.is_empty() {
-    raise @os_error.OSError(@os_error.get_errno(), context="@pty.spawn")
+    @os_error.check_errno("@pty.spawn")
+    raise @os_error.from_errno(0, context="@pty.spawn")
   } else {
     full_path_name
   }
@@ -56,22 +57,26 @@ extern "c" fn PseudoConsole::close(hpc : PseudoConsole) = "ClosePseudoConsole"
 ///|
 /// A pseudo-terminal attached to a spawned child process.
 ///
-/// `Pty` implements `@async/io.Reader` and `@async/io.Writer`: writes send
-/// input to the child's terminal, reads carry the terminal's output (stdout
-/// and stderr merged). On Windows the output is a ConPTY screen rendering,
-/// so it is wrapped in VT escape sequences (including an initial
+/// `Pty` implements `@async/io.BinaryReader` and `@async/io.BinaryWriter`:
+/// writes send input to the child's terminal, reads carry the terminal's
+/// output (stdout and stderr merged). The `text` field provides UTF-8 text
+/// I/O over the same stream. On Windows the output is a ConPTY screen
+/// rendering, so it is wrapped in VT escape sequences (including an initial
 /// clear-screen) rather than being the child's raw bytes.
 ///
 /// The pty's resources are released when the task group passed to `spawn`
 /// exits. If the group is cancelled, the child gets a 5 s grace period,
 /// then a hard kill.
 #cfg(platform="windows")
-struct Pty {
-  input_writer : @async/raw_fd.RawFdStream
-  output_reader : @async/raw_fd.RawFdStream
-  hpc : Ref[PseudoConsole?]
-  pid : Int32
-  result : @async.Task[Int32]
+pub struct Pty {
+  text : @async/io.Utf8TextView
+  priv input_writer : @async/raw_fd.RawFdStream
+  priv output_reader : @async/raw_fd.RawFdStream
+  priv hpc : Ref[PseudoConsole?]
+  priv reader_ctrl : @async/io.BinaryReaderController
+  priv writer_ctrl : @async/io.BinaryWriterController
+  priv pid : Int32
+  priv result : @async.Task[Int32]
 }
 
 ///|
@@ -99,13 +104,13 @@ const ERROR_FILE_NOT_FOUND : Int32 = 2
 ///   the group exits as soon as its own tasks are done, terminating the
 ///   child.
 ///
-/// The returned `Pty` implements `@async/io.Reader` and `@async/io.Writer`,
-/// and its resources are released when `group` exits. Raises
-/// `@os_error.OSError` if the pty cannot be opened or the child cannot be
-/// spawned.
+/// The returned `Pty` implements `@async/io.BinaryReader` and
+/// `@async/io.BinaryWriter`, and its resources are released when `group`
+/// exits. Raises `@os_error.OsError` if the pty cannot be opened or the
+/// child cannot be spawned.
 #cfg(platform="windows")
-pub async fn[X] spawn(
-  group : @async.TaskGroup[X],
+pub async fn spawn(
+  group : @async.TaskGroup,
   rows~ : Int32 = 24,
   cols~ : Int32 = 80,
   file : StringView,
@@ -161,14 +166,15 @@ pub async fn[X] spawn(
         break full
       }
     } nobreak {
-      raise @os_error.OSError(ERROR_FILE_NOT_FOUND, context="@pty.spawn")
+      raise @os_error.from_errno(ERROR_FILE_NOT_FOUND, context="@pty.spawn")
     }
   }
   let pty : FixedArray[@handle.Handle] = [
     invalid_handle, invalid_handle, invalid_handle,
   ]
   if pty_win32_open(pty, rows~, cols~) < 0 {
-    raise @os_error.OSError(@os_error.get_errno(), context="@pty.open")
+    @os_error.check_errno("@pty.open")
+    raise @os_error.from_errno(0, context="@pty.open")
   }
   guard! pty is [input_writer_handle, output_reader_handle, hpc_handle]
   let hpc = PseudoConsole(hpc_handle)
@@ -191,11 +197,19 @@ pub async fn[X] spawn(
   if pid < 0 {
     // Read the error before the cleanup below, like the unix side does: the
     // closes are free to overwrite the thread's last-error value.
-    let errno = @os_error.get_errno()
+    let err : @os_error.OsError? = try {
+      @os_error.check_errno("@pty.spawn")
+      None
+    } catch {
+      err => Some(err)
+    }
     input_writer.close()
     output_reader.close()
     hpc.close()
-    raise @os_error.OSError(errno, context="@pty.spawn")
+    match err {
+      Some(err) => raise err
+      None => raise @os_error.from_errno(0, context="@pty.spawn")
+    }
   }
   guard! session is [process_handle, job_handle]
   let process = Process(process_handle)
@@ -217,9 +231,9 @@ pub async fn[X] spawn(
     } else {
       // Cancelled: reap the child anyway — close the pseudo console, give it
       // the grace period, then hard kill — and complete with its exit
-      // status, like `@async/process.spawn` does. `try ... catch` no longer
-      // observes cancellation (async 0.22), so this match is the only thing
-      // that makes the cleanup run at all.
+      // status, like `@async/process.spawn` does. `try ... catch` does not
+      // observe cancellation, so this match is the only thing that makes the
+      // cleanup run at all.
       @async.protect_from_cancel() <| () => {
         wait_with(() => @async/process.wait_pid(pid)) <| () => {
           // Our end of the output pipe goes first. Before Windows 11 24H2
@@ -244,7 +258,18 @@ pub async fn[X] spawn(
     input_writer.close()
     output_reader.close()
   }
-  { input_writer, output_reader, hpc, pid, result, }
+  let pty : Pty = {
+    text: @async/io.Utf8TextView::new_uninitialized(),
+    input_writer,
+    output_reader,
+    hpc,
+    reader_ctrl: @async/io.BinaryReaderController(),
+    writer_ctrl: @async/io.BinaryWriterController(),
+    pid,
+    result,
+  }
+  pty.text.set_inner(pty)
+  pty
 }
 
 ///|
@@ -253,34 +278,73 @@ const ERROR_BROKEN_PIPE : Int32 = 109
 
 ///|
 #cfg(platform="windows")
-pub impl @async/io.Reader for Pty with fn _direct_read(
-  self : Pty,
-  buf : FixedArray[Byte],
-  offset~ : Int32,
-  max_len~ : Int32,
-) -> Int32 {
-  @async/io.Reader::_direct_read(self.output_reader, buf, offset~, max_len~) catch {
-    @os_error.OSError(ERROR_BROKEN_PIPE, ..) => 0
-    error => raise error
+pub impl @async/io.BinaryReader for Pty
+
+///|
+#cfg(platform="windows")
+impl @async/io.BinaryReaderImpl for Pty with fn name(_self) {
+  "@pty.Pty"
+}
+
+///|
+#cfg(platform="windows")
+impl @async/io.BinaryReaderImpl for Pty with fn get_controller(self) {
+  self.reader_ctrl
+}
+
+///|
+#cfg(platform="windows")
+impl @async/io.BinaryReaderImpl for Pty with fn raw_read_impl(
+  self,
+  buf,
+  offset~,
+  max_len~,
+) {
+  self.output_reader.read_into(buf.mut_view(start=offset, end=offset + max_len)) catch {
+    @async/io.ReaderError::TransportError(
+      @os_error.OsError(_, raw_code=ERROR_BROKEN_PIPE, ..),
+      ..
+    ) => 0
+    @async/io.ReaderError::TransportError(err, ..) => raise err
+    err => raise err
   }
 }
 
 ///|
 #cfg(platform="windows")
-#warnings("-alert_internal")
-pub impl @async/io.Reader for Pty with fn _get_internal_buffer(self : Pty) -> @async/io.ReaderBuffer {
-  @async/io.Reader::_get_internal_buffer(self.output_reader)
+pub impl @async/io.BinaryWriter for Pty
+
+///|
+#cfg(platform="windows")
+impl @async/io.BinaryWriterImpl for Pty with fn name(_self) {
+  "@pty.Pty"
 }
 
 ///|
 #cfg(platform="windows")
-pub impl @async/io.Writer for Pty with fn write_once(
-  self : Pty,
-  buf : Bytes,
-  offset~ : Int32,
-  len~ : Int32,
-) -> Int32 {
-  self.input_writer.write_once(buf, offset~, len~)
+impl @async/io.BinaryWriterImpl for Pty with fn get_controller(self) {
+  self.writer_ctrl
+}
+
+///|
+#cfg(platform="windows")
+impl @async/io.BinaryWriterImpl for Pty with fn raw_write_impl(
+  self,
+  buf,
+  offset~,
+  len~,
+) {
+  self.input_writer.write(buf[offset:offset + len]) catch {
+    @async/io.WriterError::TransportError(err, ..) => raise err
+    @async/io.WriterError::.. as err => raise err
+  }
+  len
+}
+
+///|
+#cfg(platform="windows")
+impl @async/io.BinaryWriterImpl for Pty with fn flush_partial_data(self) {
+  ignore(self)
 }
 
 ///|
@@ -294,7 +358,7 @@ extern "c" fn PseudoConsole::resize(
 
 ///|
 /// Resizes the child's terminal, in characters.
-/// Raises `@os_error.OSError` if the resize fails, including when the pty
+/// Raises `@os_error.OsError` if the resize fails, including when the pty
 /// has already been closed (for example after the owning task group has
 /// exited).
 // `async` to match the wasm sidecar backend's signature so callers stay
@@ -303,10 +367,11 @@ extern "c" fn PseudoConsole::resize(
 #warnings("-unused_async")
 pub async fn Pty::resize(self : Pty, rows~ : Int32, cols~ : Int32) -> Unit {
   guard self.hpc.val is Some(hpc) else {
-    raise @os_error.OSError(9, context="@pty.Pty::resize")
+    raise @os_error.from_errno(9, context="@pty.Pty::resize")
   }
   if hpc.resize(rows~, cols~) < 0 {
-    raise @os_error.OSError(@os_error.get_errno(), context="@pty.Pty::resize")
+    @os_error.check_errno("@pty.Pty::resize")
+    raise @os_error.from_errno(0, context="@pty.Pty::resize")
   }
 }
 

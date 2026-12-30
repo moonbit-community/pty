@@ -13,7 +13,7 @@
 async fn[T] with_tmpdir(prefix~ : StringView, f : async (String) -> T) -> T {
   let tmpdir = @async/fs.tmpdir(prefix~)
   defer @async.protect_from_cancel() <| () => {
-    @async/fs.rmdir(tmpdir, recursive=true) catch {
+    @async/fs.remove(tmpdir, recursive=true) catch {
       _ => ()
     }
   }
@@ -35,7 +35,7 @@ async test "@pty.spawn" {
   @async.with_task_group() <| g => {
     // `file` is looked up in PATH and becomes `argv[0]`; `args` is `argv[1..]`.
     let pty = @pty.spawn(g, "echo", ["hello"])
-    assert_eq(pty.read_all().text(), "hello\r\n")
+    assert_eq(pty.text.read_all(), "hello\r\n")
     assert_eq(pty.wait(), 0)
   }
 }
@@ -56,7 +56,7 @@ async test "@pty.spawn passes file as argv[0]" {
     // `$0` in `sh -c` is the shell's own `argv[0]`, so this observes what the
     // child was actually handed rather than what we asked for.
     let pty = @pty.spawn(g, "sh", ["-c", "echo $0"])
-    assert_eq(pty.read_all().text(), "sh\r\n")
+    assert_eq(pty.text.read_all(), "sh\r\n")
     assert_eq(pty.wait(), 0)
   }
 }
@@ -66,7 +66,7 @@ async test "@pty.spawn resolves an absolute file without searching PATH" {
   guard !(@async.platform is Windows) else { return }
   @async.with_task_group() <| g => {
     let pty = @pty.spawn(g, "/bin/sh", ["-c", "echo $0"])
-    assert_eq(pty.read_all().text(), "/bin/sh\r\n")
+    assert_eq(pty.text.read_all(), "/bin/sh\r\n")
     assert_eq(pty.wait(), 0)
   }
 }
@@ -84,7 +84,7 @@ async test "@pty.spawn(cwd~)" {
         cols=80,
         cwd=tmpdir,
       )
-      assert_true(pty.read_all().text().contains(tmpdir))
+      assert_true(pty.text.read_all().contains(tmpdir))
     }
   }
 }
@@ -94,14 +94,14 @@ async test "@pty.spawn resolves a relative file against cwd" {
   guard !(@async.platform is Windows) else { return }
   @async.with_task_group() <| group => {
     with_tmpdir(prefix="moonbit-pty-relative") <| tmpdir => {
-      @async/fs.write_file(
+      @async/fs.write_binary(
         "\{tmpdir}/echo.sh",
         b"#!/bin/sh\necho \"$@\"\n",
         create_mode=CreateNew,
         permission=0o755,
       )
       let pty = @pty.spawn(group, "./echo.sh", ["hello"], cwd=tmpdir)
-      assert_eq(pty.read_all().text(), "hello\r\n")
+      assert_eq(pty.text.read_all(), "hello\r\n")
       assert_eq(pty.wait(), 0)
     }
   }
@@ -119,14 +119,14 @@ async test "@pty.spawn handles unicode paths and argv" {
       // written are the bytes execve sees on every platform.
       let cwd = "\{tmpdir}/路径"
       @async/fs.mkdir(cwd)
-      @async/fs.write_file(
+      @async/fs.write_binary(
         "\{cwd}/回声.sh",
         b"#!/bin/sh\necho \"$@\"\n",
         create_mode=CreateNew,
         permission=0o755,
       )
       let pty = @pty.spawn(group, "./回声.sh", ["你好"], cwd~)
-      assert_eq(pty.read_all().text(), "你好\r\n")
+      assert_eq(pty.text.read_all(), "你好\r\n")
       assert_eq(pty.wait(), 0)
     }
   }
@@ -137,7 +137,7 @@ async test "@pty.spawn raises ENOENT for a non-existent program" {
   guard !(@async.platform is Windows) else { return }
   @async.with_task_group() <| group => {
     try @pty.spawn(group, "./non-existent", []) catch {
-      @os_error.OSError(ENOENT, ..) => ()
+      @os_error.OsError(_, raw_code=ENOENT, ..) => ()
       error => raise error
     } noraise {
       _ => fail("expected spawn(\"./non-existent\") to raise ENOENT")
@@ -152,7 +152,7 @@ async test "@pty.spawn does not resolve a bare name against cwd through empty PA
     with_tmpdir(prefix="moonbit-pty-empty-path") <| tmpdir => {
       // An executable sitting in `cwd` under the bare name being spawned:
       // reading an empty PATH entry as the current directory would run it.
-      @async/fs.write_file(
+      @async/fs.write_binary(
         "\{tmpdir}/prog",
         b"#!/bin/sh\necho RAN_FROM_CWD\n",
         create_mode=CreateNew,
@@ -168,7 +168,7 @@ async test "@pty.spawn does not resolve a bare name against cwd through empty PA
             extra_env=Map([("PATH", path)]),
           )
         catch {
-          @os_error.OSError(ENOENT, ..) => ()
+          @os_error.OsError(_, raw_code=ENOENT, ..) => ()
           error => raise error
         } noraise {
           _ => fail("expected spawn with PATH=\"\{path}\" to raise ENOENT")
@@ -183,14 +183,14 @@ async test "@pty.spawn raises EACCES for a file without execute permission" {
   guard !(@async.platform is Windows) else { return }
   @async.with_task_group() <| group => {
     with_tmpdir(prefix="moonbit-pty-noexec") <| tmpdir => {
-      @async/fs.write_file(
+      @async/fs.write_binary(
         "\{tmpdir}/prog",
         b"#!/bin/sh\n",
         create_mode=CreateNew,
         permission=0o644,
       )
       try @pty.spawn(group, "./prog", [], cwd=tmpdir) catch {
-        @os_error.OSError(EACCES, ..) => ()
+        @os_error.OsError(_, raw_code=EACCES, ..) => ()
         error => raise error
       } noraise {
         _ => fail("expected spawn without execute permission to raise EACCES")
@@ -217,8 +217,8 @@ async test "@pty.spawn applies rows/cols and resize updates the winsize" {
     )
     assert_eq(pty.read_exactly(8), b"31 113\r\n")
     pty.resize(rows=20, cols=100)
-    pty.write("\n")
-    assert_eq(pty.read_all().text(), "20 100\r\n")
+    pty.text.write("\n")
+    assert_eq(pty.text.read_all(), "20 100\r\n")
     assert_eq(pty.wait(), 0)
   }
 }
@@ -232,7 +232,7 @@ async test "@pty.Pty::resize raises EBADF after the group closed the pty" {
   }
   guard pty is Some(pty) else { fail("pty was not spawned") }
   try pty.resize(rows=10, cols=10) catch {
-    @os_error.OSError(EBADF, ..) => ()
+    @os_error.OsError(_, raw_code=EBADF, ..) => ()
     error => raise error
   } noraise {
     _ => fail("expected resize on a closed pty to raise EBADF")
@@ -248,7 +248,7 @@ async test "idle pty read waits instead of reporting EOF" {
     // `_direct_read` sits right next to this behavior, and every consumer's
     // core loop is `while read() > 0`.
     let pty = @pty.spawn(group, "cat", [])
-    assert_eq(@async.with_timeout_opt(100, () => pty.read_some()), None)
+    assert_eq(@async.with_timeout_opt(100, () => pty.read()), None)
     // ^D at line start: canonical mode delivers EOF, cat exits on its own.
     pty.write(b"\x04")
     assert_eq(pty.wait(), 0)
@@ -295,7 +295,7 @@ async test "@pty.Pty::pid is the pid of the spawned child" {
     // the string comparison also proves pid() is a real positive value.
     let pty = @pty.spawn(group, "sh", ["-c", "echo $$"])
     assert_true(pty.pid() > 0)
-    assert_eq(pty.read_all().text().trim().to_owned(), pty.pid().to_string())
+    assert_eq(pty.text.read_all().trim().to_owned(), pty.pid().to_string())
     assert_eq(pty.wait(), 0)
   }
 }
@@ -324,7 +324,7 @@ async test "@pty.spawn(extra_env~) merges over the inherited environment" {
         ("MOONBIT_PTY_TEST_NEW", "new"),
       ]),
     )
-    assert_eq(pty.read_all().text(), "parent child new\r\n")
+    assert_eq(pty.text.read_all(), "parent child new\r\n")
     assert_eq(pty.wait(), 0)
   }
 }
@@ -347,7 +347,7 @@ async test "@pty.spawn(inherit_env=false) starts the child with an empty environ
       inherit_env=false,
       extra_env=Map([("ONLY_EXTRA", "kept")]),
     )
-    assert_eq(pty.read_all().text(), "unset kept\r\n")
+    assert_eq(pty.text.read_all(), "unset kept\r\n")
     assert_eq(pty.wait(), 0)
   }
 }
@@ -383,7 +383,8 @@ async test "@pty.spawn cancellation kills a child that ignores SIGHUP" {
   // grace period is 5000ms (docs/invariants.md), hence the ~5s bound.
   let mut alive = true
   for _ in 0..<24 {
-    if @async/process.run("sh", ["-c", "kill -0 \{pid} 2>/dev/null"]) != 0 {
+    if @async/process.run("sh", ["-c", "kill -0 \{pid} 2>/dev/null"]).exit_code !=
+      0 {
       alive = false
       break
     }
@@ -396,7 +397,7 @@ async test "@pty.spawn cancellation kills a child that ignores SIGHUP" {
 async test "@pty.with_pty runs f with the pty and returns its result" {
   guard !(@async.platform is Windows) else { return }
   assert_eq(
-    @pty.with_pty("echo", ["hello"], pty => pty.read_all().text()),
+    @pty.with_pty("echo", ["hello"], pty => pty.text.read_all()),
     "hello\r\n",
   )
   assert_eq(@pty.with_pty("sh", ["-c", "exit 7"], pty => pty.wait()), 7)
@@ -416,7 +417,8 @@ async test "@pty.with_pty hangs up a child that is still running when f returns"
   // `with_pty` returns only after the child has been reaped, so the pid is
   // already gone: `kill -0` succeeds only while it exists.
   assert_true(
-    @async/process.run("sh", ["-c", "kill -0 \{pid} 2>/dev/null"]) != 0,
+    @async/process.run("sh", ["-c", "kill -0 \{pid} 2>/dev/null"]).exit_code !=
+    0,
   )
 }
 
@@ -427,7 +429,7 @@ async test "@pty.with_pty closes the pty when f returns" {
   // only way to observe from outside that the terminal was closed.
   let pty = @pty.with_pty("true", [], pty => pty)
   try pty.resize(rows=10, cols=10) catch {
-    @os_error.OSError(EBADF, ..) => ()
+    @os_error.OsError(_, raw_code=EBADF, ..) => ()
     error => raise error
   } noraise {
     _ => fail("expected resize after with_pty returned to raise EBADF")

@@ -181,7 +181,7 @@ fail_to_open_primary:
 
 /**
  * Create the spawn error pipe. Both ends are CLOEXEC; the read end is left
- * BLOCKING on purpose. A blocking fd makes moonbitlang/async read it through
+ * BLOCKING on purpose. A blocking fd makes moonbitlang/core/async read it through
  * the worker thread pool instead of registering it with kqueue/epoll. On
  * macOS, a kqueue knote on a pipe fd that is armed while the process fork()s
  * can miss its final EOF edge (kevent never fires even after every write end

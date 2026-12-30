@@ -1,31 +1,33 @@
 import {
   "moonbitlang/core/env",
-  "moonbitlang/async",
-  "moonbitlang/async/io" @async/io,
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/io" @async/io,
 }
 
 #cfg(target="native")
 import {
   "moonbitlang/core/encoding/utf8" @encoding/utf8,
-  "moonbitlang/async/raw_fd" @async/raw_fd,
-  "moonbitlang/async/process" @async/process,
-  "moonbitlang/async/os_error",
+  "moonbitlang/core/async/raw_fd" @async/raw_fd,
+  "moonbitlang/core/async/process" @async/process,
+  "moonbitlang/core/async/os_error",
   "moonbit-community/pty/internal/handle",
 }
 
 #cfg(target="wasm")
 import {
   "moonbit-community/pty/internal/sidecar",
+  "moonbitlang/core/async/types" @async/types,
 }
 
 import {
-  "moonbitlang/async/fs" @async/fs,
-  "moonbitlang/async/os_error",
-  "moonbitlang/async/process" @async/process,
+  "moonbitlang/core/async/fs" @async/fs,
+  "moonbitlang/core/async/os_error",
+  "moonbitlang/core/async/process" @async/process,
 } for "test"
 
 import {
-  "moonbitlang/async/pipe" @async/pipe,
+  "moonbitlang/core/async/fs" @async/fs,
+  "moonbitlang/core/async/types" @async/types,
 } for "wbtest"
 
 supported_targets = "-all+native+wasm"

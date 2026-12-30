@@ -2,7 +2,7 @@
 package "moonbit-community/pty/internal/handle"
 
 import {
-  "moonbitlang/async/raw_fd",
+  "moonbitlang/core/async/raw_fd",
 }
 
 // Values

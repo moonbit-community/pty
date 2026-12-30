@@ -1,10 +1,11 @@
 ///|
 /// A pseudo-terminal attached to a spawned child process.
 ///
-/// `Pty` implements `@async/io.Reader` and `@async/io.Writer`: writes send
-/// input to the child's terminal, reads carry the terminal's output (stdout
-/// and stderr merged). On Windows the output is a ConPTY screen rendering,
-/// so it is wrapped in VT escape sequences (including an initial
+/// `Pty` implements `@async/io.BinaryReader` and `@async/io.BinaryWriter`:
+/// writes send input to the child's terminal, reads carry the terminal's
+/// output (stdout and stderr merged). The `text` field provides UTF-8 text
+/// I/O over the same stream. On Windows the output is a ConPTY screen
+/// rendering, so it is wrapped in VT escape sequences (including an initial
 /// clear-screen) rather than being the child's raw bytes.
 ///
 /// On the wasm target the terminal is held by a small sidecar process
@@ -13,9 +14,12 @@
 /// The pty's resources are released when the task group passed to `spawn`
 /// exits. If the group is cancelled, the child gets a 5 s grace period,
 /// then a hard kill.
-struct Pty {
-  sidecar : @sidecar.Sidecar
-  result : @async.Task[Int32]
+pub struct Pty {
+  text : @async/io.Utf8TextView
+  priv sidecar : @sidecar.Sidecar
+  priv reader_ctrl : @async/io.BinaryReaderController
+  priv writer_ctrl : @async/io.BinaryWriterController
+  priv result : @async.Task[Int32]
 }
 
 ///|
@@ -39,12 +43,12 @@ struct Pty {
 ///   the group exits as soon as its own tasks are done, terminating the
 ///   child.
 ///
-/// The returned `Pty` implements `@async/io.Reader` and `@async/io.Writer`,
-/// and its resources are released when `group` exits. Raises
-/// `@os_error.OSError` if the pty cannot be opened or the child cannot be
-/// spawned.
-pub async fn[X] spawn(
-  group : @async.TaskGroup[X],
+/// The returned `Pty` implements `@async/io.BinaryReader` and
+/// `@async/io.BinaryWriter`, and its resources are released when `group`
+/// exits. Raises `@os_error.OsError` if the pty cannot be opened or the
+/// child cannot be spawned.
+pub async fn spawn(
+  group : @async.TaskGroup,
   rows~ : Int32 = 24,
   cols~ : Int32 = 80,
   file : StringView,
@@ -75,6 +79,7 @@ pub async fn[X] spawn(
         inherit_env~,
         cwd~,
       )
+    @async/types.Platform::.. => panic()
   }
   let sidecar = @sidecar.Sidecar::spawn(request)
   group.add_defer(() => sidecar.close())
@@ -84,9 +89,9 @@ pub async fn[X] spawn(
     } else {
       // Cancelled: end the child anyway (close its terminal, give it the
       // grace period, then kill it) and complete with its exit status, like
-      // `@async/process.spawn` does. `try ... catch` no longer observes
-      // cancellation (async 0.22), so this match is the only thing that
-      // makes the cleanup run at all.
+      // `@async/process.spawn` does. `try ... catch` does not observe
+      // cancellation, so this match is the only thing that makes the cleanup
+      // run at all.
       @async.protect_from_cancel() <| () => {
         wait_with(() => sidecar.wait()) <| () => {
           // Stop reading the output first: the sidecar then drains it into
@@ -104,7 +109,15 @@ pub async fn[X] spawn(
       }
     }
   }
-  { sidecar, result, }
+  let pty : Pty = {
+    text: @async/io.Utf8TextView::new_uninitialized(),
+    sidecar,
+    reader_ctrl: @async/io.BinaryReaderController(),
+    writer_ctrl: @async/io.BinaryWriterController(),
+    result,
+  }
+  pty.text.set_inner(pty)
+  pty
 }
 
 ///|
@@ -127,7 +140,7 @@ pub fn Pty::pid(self : Pty) -> Int32 {
 
 ///|
 /// Resizes the child's terminal, in characters.
-/// Raises `@os_error.OSError` if the resize fails, including when the pty
+/// Raises `@os_error.OsError` if the resize fails, including when the pty
 /// has already been closed (for example after the owning task group has
 /// exited).
 pub async fn Pty::resize(self : Pty, rows~ : Int32, cols~ : Int32) -> Unit {
@@ -135,29 +148,59 @@ pub async fn Pty::resize(self : Pty, rows~ : Int32, cols~ : Int32) -> Unit {
 }
 
 ///|
-#warnings("-alert_internal")
-pub impl @async/io.Reader for Pty with fn _get_internal_buffer(self : Pty) -> @async/io.ReaderBuffer {
-  @async/io.Reader::_get_internal_buffer(self.sidecar.output())
+pub impl @async/io.BinaryReader for Pty
+
+///|
+impl @async/io.BinaryReaderImpl for Pty with fn name(_self) {
+  "@pty.Pty"
 }
 
 ///|
-pub impl @async/io.Reader for Pty with fn _direct_read(
-  self : Pty,
-  buf : FixedArray[Byte],
-  offset~ : Int32,
-  max_len~ : Int32,
-) -> Int32 {
-  @async/io.Reader::_direct_read(self.sidecar.output(), buf, offset~, max_len~)
+impl @async/io.BinaryReaderImpl for Pty with fn get_controller(self) {
+  self.reader_ctrl
 }
 
 ///|
-pub impl @async/io.Writer for Pty with fn write_once(
-  self : Pty,
-  buf : Bytes,
-  offset~ : Int32,
-  len~ : Int32,
-) -> Int32 {
+impl @async/io.BinaryReaderImpl for Pty with fn raw_read_impl(
+  self,
+  buf,
+  offset~,
+  max_len~,
+) {
+  self.sidecar
+  .output()
+  .read_into(buf.mut_view(start=offset, end=offset + max_len)) catch {
+    @async/io.ReaderError::TransportError(err, ..) => raise err
+    err => raise err
+  }
+}
+
+///|
+pub impl @async/io.BinaryWriter for Pty
+
+///|
+impl @async/io.BinaryWriterImpl for Pty with fn name(_self) {
+  "@pty.Pty"
+}
+
+///|
+impl @async/io.BinaryWriterImpl for Pty with fn get_controller(self) {
+  self.writer_ctrl
+}
+
+///|
+impl @async/io.BinaryWriterImpl for Pty with fn raw_write_impl(
+  self,
+  buf,
+  offset~,
+  len~,
+) {
   self.sidecar.write_once(buf, offset~, len~)
+}
+
+///|
+impl @async/io.BinaryWriterImpl for Pty with fn flush_partial_data(self) {
+  ignore(self)
 }
 
 ///|
@@ -181,7 +224,7 @@ fn unix_spawn_request(
     path=env.get_or_default("PATH", "/usr/bin:/bin"),
   )
   // `argv[0]` is `file` verbatim, not the candidate `execve` picked. This is
-  // what `execvp` (hence moonbitlang/async's `posix_spawnp`) does, and programs
+  // what `execvp` (hence `moonbitlang/core/async`'s process spawn) does, and programs
   // that dispatch on `argv[0]` — busybox-style multi-call binaries, shells
   // checking for a leading `-` — need to see what the caller wrote.
   let argv = [file.to_owned(), ..args.map(arg => arg.to_owned())]

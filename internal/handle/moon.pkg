@@ -1,7 +1,7 @@
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/types" @async/types,
-  "moonbitlang/async/raw_fd" @async/raw_fd,
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/types" @async/types,
+  "moonbitlang/core/async/raw_fd" @async/raw_fd,
 }
 
 supported_targets = "native"

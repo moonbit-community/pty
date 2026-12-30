@@ -11,10 +11,12 @@ pub extend Handle with Eq::{equal, not_equal}
 
 ///|
 #cfg(platform="windows")
+#borrow(handle)
 extern "c" fn handle_close(handle : Handle) -> Int32 = "CloseHandle"
 
 ///|
 #cfg(not(platform="windows"))
+#borrow(handle)
 extern "c" fn handle_close(handle : Handle) -> Int32 = "close"
 
 ///|
@@ -71,5 +73,5 @@ pub fn Handle::invalid() -> Handle {
 pub fn borrow_raw_fd_stream(
   raw_fd_stream : @async/raw_fd.RawFdStream,
 ) -> Handle {
-  Handle(raw_fd_stream.fd)
+  Handle(raw_fd_stream.fd())
 }

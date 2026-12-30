@@ -17,6 +17,7 @@ async fn platform_key() -> String {
     Linux => "linux"
     MacOS => "macos"
     Windows => "windows"
+    @async/types.Platform::.. => "unknown"
   }
   let arch = match @async.platform {
     Windows =>
@@ -25,14 +26,15 @@ async fn platform_key() -> String {
         _ => "x86_64"
       }
     Linux | MacOS => {
-      let (exit, out) = @async/process.collect_stdout("uname", ["-m"])
-      guard exit == 0 else { return "\{os}-unknown" }
-      match out.text().trim().to_owned() {
+      let result = @async/process.run("uname", ["-m"], stdout=Collect)
+      guard result.exit_code == 0 else { return "\{os}-unknown" }
+      match result.stdout_text().trim().to_owned() {
         "aarch64" | "arm64" => "arm64"
         "x86_64" | "amd64" => "x86_64"
         other => other
       }
     }
+    @async/types.Platform::.. => "unknown"
   }
   let key = "\{os}-\{arch}"
   platform_key_cache.val = Some(key)
@@ -52,7 +54,7 @@ async fn locate() -> (String, String?) {
   }
   let key = platform_key()
   guard embedded_sidecars.get(key) is Some(compressed) else {
-    raise @os_error.OSError(
+    raise @os_error.from_errno(
       enotsup(),
       context="@pty.spawn: no pty sidecar embedded for \{key}; set \{SIDECAR_ENV} to a sidecar built from sidecar/sidecar.c",
     )
@@ -82,7 +84,7 @@ fn executable_name() -> String {
 
 ///|
 async fn write_executable(path : String, executable : Bytes) -> Unit {
-  @async/fs.write_file(
+  @async/fs.write_binary(
     path,
     executable,
     create_mode=CreateNew,
@@ -119,12 +121,17 @@ async fn cached_path(executable : Bytes) -> String? {
   guard cache_root() is Some(root) else { return None }
   let dir = "\{root}/moonbit-pty/sidecar-\{fnv1a64(executable).to_string(radix=16)}"
   let path = "\{dir}/\{executable_name()}"
-  let found = try @async/fs.read_file(path).binary() == executable catch {
+  let found = try @async/fs.read_binary(path) == executable catch {
     _ => false
   }
   if !found {
     try {
-      @async/fs.mkdir(dir, permission=0o700, recursive=true, allow_exist=true)
+      @async/fs.mkdir(
+        dir,
+        permission=0o700,
+        recursive=true,
+        allow_existing=true,
+      )
       // Written under a name of its own, then renamed into place, so that a
       // process racing with this one never starts a half-written file.
       temp_counter.val += 1
@@ -137,9 +144,7 @@ async fn cached_path(executable : Bytes) -> String? {
           @async/fs.remove(temp) catch {
             _ => ()
           }
-          guard @async/fs.read_file(path).binary() == executable else {
-            raise error
-          }
+          guard @async/fs.read_binary(path) == executable else { raise error }
         }
       }
     } catch {
@@ -171,6 +176,7 @@ fn cache_root() -> String? {
       } else {
         non_empty("HOME").map(home => "\{home}/.cache")
       }
+    @async/types.Platform::.. => None
   }
 }
 
@@ -214,7 +220,7 @@ async fn remove_temp_dir(dir : String) -> Unit nocancel {
     1
   }
   for attempt in 1..<=attempts {
-    try @async/fs.rmdir(dir, recursive=true) catch {
+    try @async/fs.remove(dir, recursive=true) catch {
       _ if attempt < attempts =>
         @async.protect_from_cancel(() => @async.sleep(WINDOWS_RMDIR_RETRY_MS))
       _ => ()

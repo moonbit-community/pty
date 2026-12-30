@@ -1,7 +1,7 @@
 ///|
 // Append `arg` to a Windows command line, quoting/escaping it so that
 // `CommandLineToArgvW` (and the C runtime's argv parser) recovers `arg`
-// verbatim. Ported from moonbitlang/async's `write_arg_with_windows_escape`.
+// verbatim. Ported from moonbitlang/core/async's `write_arg_with_windows_escape`.
 // The rules come from
 // https://learn.microsoft.com/en-us/cpp/c-language/parsing-c-command-line-arguments:
 // backslashes are literal unless they precede a `"`, in which case each is
@@ -58,7 +58,7 @@ fn test_arg(arg : String) -> String {
 ///|
 // Cases from
 // https://learn.microsoft.com/en-us/cpp/c-language/parsing-c-command-line-arguments,
-// ported from moonbitlang/async's `write_arg_with_windows_escape` tests.
+// ported from moonbitlang/core/async's `write_arg_with_windows_escape` tests.
 test "windows command line arg escape" {
   inspect(
     test_arg("a b c"),

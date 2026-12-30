@@ -23,7 +23,7 @@ const CLOSED_ERROR : Int32 = 9
 /// could be cancelled while the cancellation cleanup still needs the child's
 /// exit, and would read events nobody asked for into unbounded state.
 struct Sidecar {
-  pid : Int32
+  orphan : @async/process.OrphanProcess
   mut child_pid : Int32
   commands : @async/process.WriteToProcess
   output : @async/process.ReadFromProcess
@@ -52,45 +52,48 @@ struct Sidecar {
 
 ///|
 /// Start a sidecar and have it spawn the child described by `request`.
-/// Raises `@os_error.OSError` with the OS error code when the child cannot
+/// Raises `@os_error.OsError` with the OS error code when the child cannot
 /// be started.
 pub async fn Sidecar::spawn(request : SpawnRequest) -> Sidecar {
   let (path, temp_dir) = locate()
   errdefer (if temp_dir is Some(dir) { remove_temp_dir(dir) })
   let (child_stdin, commands) = @async/process.write_to_process()
   let (output, child_stdout) = {
+    errdefer child_stdin.close()
     errdefer commands.close()
     @async/process.read_from_process()
   }
   let (events_pipe, child_stderr) = {
+    errdefer child_stdin.close()
     errdefer commands.close()
     errdefer output.close()
     errdefer child_stdout.close()
     @async/process.read_from_process()
   }
-  let pid = {
+  let orphan = {
     errdefer commands.close()
     errdefer output.close()
     errdefer events_pipe.close()
+    defer child_stdin.close()
     defer child_stdout.close()
     defer child_stderr.close()
     // `spawn_orphan` runs on a worker thread: protect it from cancellation so
     // the worker finishes touching the pipe descriptors and hands back the
-    // sidecar pid, which `errdefer sidecar.close()` below then shuts down and
-    // reaps cleanly instead of stranding an orphan sidecar.
+    // sidecar process handle, which `errdefer sidecar.close()` below then
+    // shuts down and reaps cleanly instead of stranding an orphan sidecar.
     @async.protect_from_cancel(() => {
       @async/process.spawn_orphan(
         path,
         [],
-        stdin=child_stdin,
-        stdout=child_stdout,
-        stderr=child_stderr,
+        stdin=Shared(child_stdin),
+        stdout=Shared(child_stdout),
+        stderr=Shared(child_stderr),
         no_console_window=true,
       )
     })
   }
   let sidecar = {
-    pid,
+    orphan,
     child_pid: -1,
     commands,
     output,
@@ -126,9 +129,9 @@ pub async fn Sidecar::spawn(request : SpawnRequest) -> Sidecar {
       sidecar
     }
     Some(SpawnFailed(code)) =>
-      raise @os_error.OSError(code, context="@pty.spawn")
+      raise @os_error.from_errno(code, context="@pty.spawn")
     Some(Failed(code, what)) =>
-      raise @os_error.OSError(code, context="@pty.spawn: sidecar: \{what}")
+      raise @os_error.from_errno(code, context="@pty.spawn: sidecar: \{what}")
     Some(_) => raise SidecarError("the sidecar did not answer the spawn")
     None => raise SidecarError("the sidecar exited before spawning the child")
   }
@@ -183,7 +186,7 @@ fn Sidecar::apply(self : Sidecar, event : Event) -> Unit raise {
     }
     Exit(status) => self.exit_status = Some(status)
     Failed(code, what) =>
-      raise @os_error.OSError(code, context="@pty: sidecar: \{what}")
+      raise @os_error.from_errno(code, context="@pty: sidecar: \{what}")
     Spawned(_) | SpawnFailed(_) =>
       raise SidecarError("unexpected spawn event from the sidecar")
   }
@@ -257,10 +260,10 @@ pub async fn Sidecar::write_once(
     self.closed || self.write_error is Some(_) || self.in_flight < WRITE_WINDOW
   })
   if self.closed {
-    raise @os_error.OSError(CLOSED_ERROR, context="@pty.Pty::write")
+    raise @os_error.from_errno(CLOSED_ERROR, context="@pty.Pty::write")
   }
   if self.write_error is Some(code) {
-    raise @os_error.OSError(code, context="@pty.Pty::write")
+    raise @os_error.from_errno(code, context="@pty.Pty::write")
   }
   guard self.in_flight < WRITE_WINDOW else {
     raise SidecarError("the sidecar exited")
@@ -293,7 +296,7 @@ async fn Sidecar::send_resize(
   self.send_lock.acquire()
   defer self.send_lock.release()
   if self.closed {
-    raise @os_error.OSError(CLOSED_ERROR, context="@pty.Pty::resize")
+    raise @os_error.from_errno(CLOSED_ERROR, context="@pty.Pty::resize")
   }
   guard !self.send_broken else {
     raise SidecarError("the command pipe broke during an earlier send")
@@ -321,7 +324,7 @@ pub async fn Sidecar::resize(
   cols~ : Int32,
 ) -> Unit {
   if self.closed {
-    raise @os_error.OSError(CLOSED_ERROR, context="@pty.Pty::resize")
+    raise @os_error.from_errno(CLOSED_ERROR, context="@pty.Pty::resize")
   }
   // Replies come back in command order, so `send_resize` claims the sequence
   // number while holding `send_lock`. A resize that is cancelled while waiting
@@ -337,7 +340,7 @@ pub async fn Sidecar::resize(
     raise SidecarError("the sidecar exited before resizing the terminal")
   }
   if code != 0 {
-    raise @os_error.OSError(code, context="@pty.Pty::resize")
+    raise @os_error.from_errno(code, context="@pty.Pty::resize")
   }
 }
 
@@ -392,11 +395,12 @@ pub async fn Sidecar::close(self : Sidecar) -> Unit nocancel {
     @async.protect_from_cancel(() => {
       ignore(
         @async.with_timeout_opt(REAP_TIMEOUT_MS, () => {
-          let _ = @async/process.wait_pid(self.pid) catch { _ => 0 }
+          let _ = self.orphan.wait() catch { _ => 0 }
         }),
       )
     })
   }
+  self.orphan.close()
   if self.temp_dir is Some(dir) {
     remove_temp_dir(dir)
   }
@@ -417,7 +421,7 @@ const REAP_TIMEOUT_MS : Int32 = 1000
 async fn Sidecar::drain_events(self : Sidecar) -> Unit {
   let scratch = FixedArray::make(4096, b'\x00')
   for ;; {
-    let n = self.events_pipe.read(scratch) catch { _ => break }
+    let n = self.events_pipe.read_into(scratch.mut_view()) catch { _ => break }
     if n == 0 {
       break
     }
